@@ -33,6 +33,7 @@ MESSENGER
   unlock [-]                         once: restore end-to-end encrypted chats; PIN read from $FB_PIN or stdin
 ACT
   post <text> [--img file]... [--video file]... [--to public|friends|me | --group URL [--anonymous]]   confirmed: posted<TAB>ref<TAB>path (pending<TAB>ref<TAB>path or pending: accepted, still publishing; do not retry)
+    [--image-alt text]...   one per --img in image order; an empty value skips a photo
   comment <post> <text>
   react <post> [like|love|care|haha|wow|sad|angry|none]
   delete <post>                      your own posts only

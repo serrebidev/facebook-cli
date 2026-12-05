@@ -87,7 +87,7 @@ fn post_group(a: &crate::ops::Args) -> Res<Option<String>> {
 }
 
 pub async fn post(d: &Daemon, args: &[String], cwd: &str, out: &Out) -> Res<()> {
-    let a = parse(args, &["img", "video", "to", "group"], &["dry", "anonymous"])?;
+    let a = parse(args, &["img", "video", "to", "group", "image-alt"], &["dry", "anonymous"])?;
     let group = post_group(&a)?;
     let anonymous = a.flag("anonymous");
     if anonymous && group.is_none() {
@@ -96,6 +96,10 @@ pub async fn post(d: &Daemon, args: &[String], cwd: &str, out: &Out) -> Res<()> 
     let text = a.pos.join(" ");
     let imgs = a.opts_all("img");
     let videos = a.opts_all("video");
+    let alts = a.opts_all("image-alt");
+    if !alts.is_empty() && alts.len() != imgs.len() {
+        return Err("give one --image-alt per --img, in image order; use an empty value to skip a photo".into());
+    }
     if text.is_empty() && imgs.is_empty() && videos.is_empty() {
         return Err(
             "usage: post <text> [--img file]... [--video file]... [--to public|friends|me | --group URL [--anonymous]]".into(),
@@ -152,6 +156,10 @@ pub async fn post(d: &Daemon, args: &[String], cwd: &str, out: &Out) -> Res<()> 
                     ),
                 )
                 .await?)?;
+        }
+        if alts.iter().any(|alt| !alt.trim().is_empty()) {
+            let photos: Vec<_> = files.iter().zip(&alts).map(|(file, alt)| (&file.0, alt)).collect();
+            ok(&b.eval(&t, &format!("window.__fb.composeImageAlts({})", json!(photos))).await?)?;
         }
         if let Some(aud) = &audience {
             ok(&b
