@@ -57,6 +57,69 @@
   return current?true:'audience change not confirmed; nothing was posted';
  };
  const setVal=(el,v)=>{const proto=el.tagName==='TEXTAREA'?HTMLTextAreaElement.prototype:HTMLInputElement.prototype;const set=Object.getOwnPropertyDescriptor(proto,'value').set;set.call(el,v);el.dispatchEvent(new Event('input',{bubbles:true}));el.dispatchEvent(new Event('change',{bubbles:true}));};
+ // Facebook's editor is layered over the composer. Hidden panels can keep all their buttons mounted.
+ const ALT_EDIT_ONE=/^(Edit photos\/videos in your post|Modifier les photos\/vidéos de votre publication|Редактировать фото\/видео в публикации|Muuda postituse fotosid\/videoid)$/i;
+ const ALT_EDIT_ALL=/^(Edit all|Tout modifier|Редактировать все|Muuda kõiki)$/i;
+ const ALT_EDIT=/^(Edit|Modifier|Редактировать|Muuda)$/i;
+ const ALT_TAB=/^(Alternative text|Alt text|Texte alternatif|Texte de remplacement|Альтернативный текст|Asendustekst|Alternatiivtekst)$/i;
+ const ALT_DONE=/^(Done|Terminé|Готово|Valmis)$/i;
+ F.composeImageAlts=async photos=>{
+  const active=e=>F.visible(e)&&!e.closest('[aria-hidden=true],[hidden],[inert]');
+  const all=s=>[...document.querySelectorAll(s)].filter(active);
+  const buttons=re=>all('[role=dialog] [role=button],[role=dialog] button')
+   .filter(b=>re.test(clean(b.getAttribute('aria-label')||btnText(b))));
+  const one=items=>items.length===1?items[0]:null;
+  const wait=f=>waitFor(f,6000,100);
+  const error='Facebook could not save the photo alternative text; nothing was posted';
+  const open=await wait(()=>one(buttons(ALT_EDIT_ONE))||one(buttons(ALT_EDIT_ALL)));
+  if(!open)return error;
+  const grid=ALT_EDIT_ALL.test(clean(open.getAttribute('aria-label')||btnText(open)));
+  open.click();
+  for(const [index,[name,text]] of photos.entries()){
+   if(!text.trim())continue;
+   if(grid){
+    // The grid becomes accessible before its opening transition accepts clicks.
+    await sleep(450);
+    const imageEditors=()=>buttons(ALT_EDIT).filter(button=>{
+     for(let el=button.parentElement;el&&!el.matches('[role=dialog]');el=el.parentElement){
+      const previews=[...el.querySelectorAll('img[alt]')].filter(img=>active(img)&&img.alt);
+      if(previews.length)return previews.length===1&&previews[0].alt===name;
+     }
+     return false;
+    });
+    const count=photos.filter(([file])=>file===name).length;
+    const ordinal=photos.slice(0,index).filter(([file])=>file===name).length;
+    const edit=await wait(()=>{const editors=imageEditors();return editors.length===count?editors[ordinal]:null;});
+    if(!edit)return error;
+    edit.click();
+   }
+   const tab=await wait(()=>one(buttons(ALT_TAB)));
+   if(!tab)return error;
+   tab.click();
+   const custom=await wait(()=>one(all('[role=dialog] input[type=radio][value=CUSTOM]')));
+   if(!custom)return error;
+   custom.click();
+   const field=await wait(()=>{
+    for(let el=custom.parentElement;el&&!el.matches('[role=dialog]');el=el.parentElement){
+     const fields=[...el.querySelectorAll('textarea')].filter(active);
+     if(fields.length)return fields.length===1&&!fields[0].disabled?fields[0]:null;
+    }
+    return null;
+   });
+   if(!field)return error;
+   setVal(field,text);
+   const done=await wait(()=>custom.checked&&field.value===text?one(buttons(ALT_DONE)):null);
+   if(!done)return error;
+   done.click();
+   if(!await wait(()=>grid?buttons(ALT_EDIT).length>0:one(buttons(ALT_EDIT_ONE))))return error;
+  }
+  if(grid){
+   const done=await wait(()=>one(buttons(ALT_DONE)));
+   if(!done)return error;
+   done.click();
+  }
+  return await wait(()=>one(buttons(grid?ALT_EDIT_ALL:ALT_EDIT_ONE)))?true:error;
+ };
  // ---- group join / leave: the header button cycles Join group -> Requested
  // (private, approval needed) or Joined; leaving goes through the Joined menu
  const G_JOIN=/^(Join group|Join|Tham gia nhóm|Rejoindre le groupe|Rejoindre)$/i;
