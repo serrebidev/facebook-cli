@@ -2076,3 +2076,75 @@ console.log('js removed-newest ok');
   assert(out.lines.some(l => l.startsWith('name\tMichal Suchy')), 'profile name line missing: ' + JSON.stringify(out.lines));
   console.log('js profile no-tablist ok');
 })().catch(e => { console.error(e); process.exit(1); });
+
+// Group membership questions: choice questions must carry their options (so
+// the app can present real choices instead of a free-text guess), text
+// questions carry none, and questions past the cap are counted as dropped —
+// never silently cut the way the old slice(0, 6) cut them.
+(async () => {
+  const vm = require('vm');
+  function matchPart(e, part) {
+    if (part.startsWith('[role=')) return e._attrs.role === part.slice(6, -1);
+    if (part === 'input[type=text]') return e.tagName === 'INPUT' && e.type === 'text';
+    return e.tagName === part.toUpperCase();
+  }
+  function el(tag, text, extra = {}) {
+    const e = { tagName: tag.toUpperCase(), children: [], innerText: text || '', _attrs: {}, _click: null, parent: null,
+      getAttribute: k => e._attrs[k] ?? null,
+      click: () => { e._click && e._click(); },
+      matches: sel => sel.split(',').some(part => matchPart(e, part.trim())),
+      closest: sel => { let p = e; while (p) { if (p.matches && p.matches(sel)) return p; p = p.parent; } return null; },
+      querySelector: () => null, querySelectorAll: () => [] };
+    Object.assign(e, extra);
+    return e;
+  }
+  const span = t => el('span', t);
+  function build(questionEls) {
+    let open = false, cancelled = false;
+    const joinBtn = el('div', 'Join group'); joinBtn._attrs.role = 'button';
+    joinBtn._click = () => { open = true; };
+    const mainEl = el('main'); mainEl.querySelectorAll = () => [joinBtn];
+    const cancelBtn = el('div', 'Cancel'); cancelBtn._attrs.role = 'button';
+    cancelBtn._click = () => { cancelled = true; open = false; };
+    const dlg = el('div');
+    dlg.querySelectorAll = sel => sel.includes('[role=radiogroup]') ? questionEls : sel.includes('[role=button]') ? [cancelBtn] : [];
+    dlg.querySelector = sel => sel.includes('textarea') || sel.includes('radiogroup') ? (questionEls.find(x => x.matches('textarea,[role=radiogroup]')) || null) : null;
+    const doc = { querySelectorAll: sel => sel === '[role=dialog]' ? (open ? [dlg] : []) : [],
+      querySelector: sel => (sel === '[role=main]' ? mainEl : null), getElementById: () => null };
+    const G = { clean: s => String(s || '').trim(), visible: () => true, vtext: () => [],
+      sleep: async () => {}, waitFor: async f => f() || null };
+    const ctx = vm.createContext({ window: { __fb: G }, document: doc, location: { pathname: '/groups/111' } });
+    vm.runInContext(fs.readFileSync(path.join(__dirname, '../js/act.js'), 'utf8'), ctx);
+    return { G, dlg, state: () => ({ cancelled }) };
+  }
+  { // a text question, a choice question with its options, another text one
+    const area = el('textarea');
+    const yes = el('div', 'Yes'); yes._attrs.role = 'radio';
+    const no = el('div', 'No'); no._attrs.role = 'radio';
+    const group = el('div'); group._attrs.role = 'radiogroup';
+    group.querySelectorAll = () => [yes, no];
+    const input = el('input'); input.type = 'text';
+    const els = [span('Membership questions'), span('Why do you want to join?'), area,
+      span('Do you agree to the group rules?'), group, span('Where did you hear about us?'), input];
+    const { G, state } = build(els);
+    const r = await G.groupJoin();
+    assert(r.startsWith('questions:'), 'expected questions, got: ' + r);
+    const found = JSON.parse(r.slice('questions:'.length));
+    assert.deepStrictEqual(found, { dropped: 0, questions: [
+      { kind: 'text', prompt: 'Why do you want to join?', options: [] },
+      { kind: 'choice', prompt: 'Do you agree to the group rules?', options: ['Yes', 'No'] },
+      { kind: 'text', prompt: 'Where did you hear about us?', options: [] },
+    ]});
+    assert.strictEqual(state().cancelled, true, 'the dialog is backed out of after scraping');
+  }
+  { // 31 questions: 30 are reported and the 31st is counted, not vanished
+    const els = [];
+    for (let i = 1; i <= 31; i++) { els.push(span('Question number ' + i + '?')); els.push(el('textarea')); }
+    const { G, dlg } = build(els);
+    const found = G.groupQuestions(dlg);
+    assert.strictEqual(found.questions.length, 30);
+    assert.strictEqual(found.dropped, 1);
+    assert.strictEqual(found.questions[29].prompt, 'Question number 30?');
+  }
+  console.log('js groupJoin questions ok');
+})().catch(e => { console.error(e); process.exit(1); });

@@ -746,6 +746,51 @@ fn reaction_landed(label: &str, picker: &[String], idx: usize) -> bool {
     !reaction_neutral(label, picker) && current_reaction(label, picker) == Some(idx)
 }
 
+/// One membership question as scraped from the join dialog by
+/// `window.__fb.groupJoin`: `choice` questions carry the option labels the
+/// answer must be picked from; `text` questions take a free-form answer.
+struct ScrapedQuestion {
+    kind: String,
+    prompt: String,
+    options: Vec<String>,
+}
+
+/// TSV fields cannot hold tabs or newlines; the dialog's own text loses
+/// nothing a caller could act on when they flatten to spaces.
+fn clean_field(text: &str) -> String {
+    text.replace(['\t', '\n', '\r'], " ")
+}
+
+/// Parse the `questions:` payload: `{"questions":[{kind,prompt,options}],
+/// "dropped":n}`. Anything unreadable reads as no questions and nothing
+/// dropped; the caller treats an empty list as an error, never as success.
+fn parse_scraped_questions(payload: &str) -> (Vec<ScrapedQuestion>, usize) {
+    let Ok(value) = serde_json::from_str::<Value>(payload) else {
+        return (Vec::new(), 0);
+    };
+    let dropped = value["dropped"].as_u64().unwrap_or(0) as usize;
+    let mut list = Vec::new();
+    if let Some(rows) = value["questions"].as_array() {
+        for row in rows {
+            let prompt = row["prompt"].as_str().unwrap_or_default().to_owned();
+            let options: Vec<String> = row["options"]
+                .as_array()
+                .map(|opts| {
+                    opts.iter()
+                        .filter_map(|o| o.as_str().map(str::to_owned))
+                        .filter(|o| !o.trim().is_empty())
+                        .collect()
+                })
+                .unwrap_or_default();
+            // a question with options is a choice whatever the scrape
+            // called it; one without is free text
+            let kind = if options.is_empty() { "text" } else { "choice" }.to_owned();
+            list.push(ScrapedQuestion { kind, prompt, options });
+        }
+    }
+    (list, dropped)
+}
+
 /// Join a group. Idempotent: already joined / already requested is reported,
 /// not re-clicked. A group that asks membership questions gets its questions
 /// reported back; answering them is the user's call, nothing is submitted.
@@ -792,11 +837,30 @@ pub async fn group_join(d: &Daemon, args: &[String], out: &Out) -> Res<()> {
         };
         if let Some(qs) = after.strip_prefix("questions:") {
             // TSV so callers can present the questions and answer them with
-            // group-apply: a count line, then one `q<TAB>question` per line
-            let list: Vec<String> = serde_json::from_str(qs).unwrap_or_default();
+            // group-apply: a count line, then one `q<TAB>kind<TAB>prompt`
+            // line per question — a choice question's options follow the
+            // prompt as extra fields — and a `dropped<TAB>n` line when the
+            // dialog held more questions than could be read, so an
+            // incomplete set is said out loud instead of silently cut.
+            let (list, dropped) = parse_scraped_questions(qs);
+            if list.is_empty() {
+                return Err(
+                    "this group asks membership questions, but BlindFB could not read any of \
+                     them; nothing was submitted — join from the Facebook website instead"
+                        .into(),
+                );
+            }
             out.line(format!("questions\t{}", list.len()));
             for q in &list {
-                out.line(format!("q\t{}", q.replace(['\t', '\n'], " ")));
+                let mut line = format!("q\t{}\t{}", q.kind, clean_field(&q.prompt));
+                for option in &q.options {
+                    line.push('\t');
+                    line.push_str(&clean_field(option));
+                }
+                out.line(line);
+            }
+            if dropped > 0 {
+                out.line(format!("dropped\t{dropped}"));
             }
             return Ok(());
         }
@@ -1350,6 +1414,33 @@ pub async fn react(d: &Daemon, args: &[String], out: &Out) -> Res<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn scraped_questions_keep_kinds_options_and_the_dropped_count() {
+        let (list, dropped) = parse_scraped_questions(
+            r#"{"questions":[
+                {"kind":"text","prompt":"Why do you want to join?","options":[]},
+                {"kind":"choice","prompt":"Do you agree to the rules?","options":["Yes","No"]},
+                {"kind":"text","prompt":"No options means text","options":[]}
+            ],"dropped":2}"#,
+        );
+        assert_eq!(dropped, 2);
+        assert_eq!(list.len(), 3);
+        assert_eq!(list[0].kind, "text");
+        assert_eq!(list[0].prompt, "Why do you want to join?");
+        assert_eq!(list[1].kind, "choice");
+        assert_eq!(list[1].options, ["Yes", "No"]);
+        assert_eq!(list[2].kind, "text");
+    }
+
+    #[test]
+    fn scraped_questions_unreadable_payload_is_empty_not_invented() {
+        assert_eq!(parse_scraped_questions("not json").0.len(), 0);
+        assert_eq!(parse_scraped_questions("{}").0.len(), 0);
+        // the pre-options payload (a bare list of prompt strings) must not
+        // turn into questions the caller would present as choices
+        assert_eq!(parse_scraped_questions(r#"["Why?"]"#).0.len(), 0);
+    }
 
     #[test]
     fn group_post_destination_is_explicit_and_unambiguous() {

@@ -249,6 +249,46 @@ F.AUD=AUD;
  // a membership-question dialog: a text field or a choice; a form of choices only has no text field
  const QUESTION='textarea,[role=textbox],input[type=text],[role=radiogroup],[role=radio],input[type=radio]';
  const questionDialog=()=>dialogs().find(d=>d.querySelector(QUESTION));
+ // Read the questions out of the membership dialog, one entry per answer
+ // control in the order the form shows them. A choice question (a radio
+ // group) carries its option labels, so the caller can present real choices
+ // instead of asking the user to guess the exact wording Facebook expects;
+ // a text question carries no options. The prompt is the control's own
+ // aria-label when it has one, else the nearest label, heading or span in
+ // front of it — never button text, never an option of an earlier question,
+ // and never a wrapper that holds a control itself.
+ const MAX_QUESTIONS=30;
+ const questionPrompt=(e,seen)=>{
+  const al=clean(e.getAttribute('aria-label')||'');
+  if(al)return al;
+  const lb=e.getAttribute('aria-labelledby');
+  if(lb){const t=clean(document.getElementById(lb)?.innerText||'');if(t)return t;}
+  return seen;
+ };
+ const scrapeQuestions=d=>{
+  const els=[...d.querySelectorAll('label,[role=heading],span,[role=radiogroup],textarea,input[type=text],[role=textbox]')];
+  const out=[];let seen='';
+  for(const e of els){
+   if(e.matches('[role=radiogroup]')){
+    if(!F.visible(e))continue;
+    const options=[...e.querySelectorAll('[role=radio],[role=checkbox],label')].map(o=>clean(o.innerText||o.getAttribute('aria-label')||'')).filter(Boolean);
+    out.push({kind:'choice',prompt:questionPrompt(e,seen),options:[...new Set(options)]});
+    seen='';
+   }else if(e.matches('textarea,input[type=text],[role=textbox]')){
+    if(e.closest('[role=radiogroup]')||!F.visible(e))continue;
+    out.push({kind:'text',prompt:questionPrompt(e,seen),options:[]});
+    seen='';
+   }else{
+    if(e.closest('[role=button],[role=radiogroup]'))continue;
+    if(e.querySelector&&e.querySelector(QUESTION))continue;
+    const t=clean(e.innerText||'');
+    if(t&&t.length>3&&t.length<200)seen=t;
+   }
+  }
+  const dropped=Math.max(0,out.length-MAX_QUESTIONS);
+  return {questions:out.slice(0,MAX_QUESTIONS),dropped};
+ };
+ F.groupQuestions=scrapeQuestions;
  F.groupJoin=async()=>{
   const st=F.groupState();if(st!=='can-join')return st;
   const b=groupButton();if(!b)return 'none';b.click();
@@ -259,14 +299,13 @@ F.AUD=AUD;
   },10000,250);
   if(out==='questions'){
    // membership questions: report them and back out; answering is the user's
-   // call. Prompts are labels, headings or plain spans — never button text,
-   // and a wrapper that repeats a prompt verbatim is dropped.
+   // call. Questions past the cap are counted in `dropped`, never silently
+   // cut, so the caller can say plainly that the set is incomplete.
    const d=questionDialog();
-   let qs=[...d.querySelectorAll('label,[role=heading],span')].filter(e=>!e.closest('[role=button]')).map(e=>clean(e.innerText||'')).filter(t=>t&&t.length>3&&t.length<200);
-   qs=[...new Set(qs)].filter(t=>!qs.some(o=>o!==t&&t.includes(o)));
+   const found=scrapeQuestions(d);
    const cancel=[...d.querySelectorAll('[role=button]')].find(x=>/^(Cancel|Hủy|Annuler|Close|Đóng|Fermer)$/i.test(clean(x.innerText||'')));
    if(cancel)cancel.click();
-   return 'questions:'+JSON.stringify(qs.slice(0,6));
+   return 'questions:'+JSON.stringify(found);
   }
   return out||'unconfirmed';
  };
@@ -412,7 +451,12 @@ F.AUD=AUD;
    const want=answers[ai++];if(want==null)break;
    if(q.matches('[role=radiogroup]')){
     const w=want.toLowerCase();if(!w)continue;
-    const opt=[...q.querySelectorAll('[role=radio],[role=checkbox],label')].find(o=>clean(o.innerText||o.getAttribute('aria-label')||'').toLowerCase().includes(w));
+    // an exact option label wins: "Yes" must not land on "Yes, definitely"
+    // just because it is a substring. The substring match stays as a
+    // fallback for answers typed by hand.
+    const opts=[...q.querySelectorAll('[role=radio],[role=checkbox],label')];
+    const text=o=>clean(o.innerText||o.getAttribute('aria-label')||'').toLowerCase();
+    const opt=opts.find(o=>text(o)===w)||opts.find(o=>text(o).includes(w));
     if(opt)opt.click();
    }
    else if(q.tagName==='TEXTAREA'||q.tagName==='INPUT')setVal(q,want);
