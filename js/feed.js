@@ -147,9 +147,24 @@
     const reactionButton=reactions&&(reactions.closest?.('[role=button]')||reactions);
     const reactionLabel=reactionButton?.getAttribute?.('aria-label')||'';
     const pressed=reactionButton?.getAttribute?.('aria-pressed');
+    const messages=msgs(u).filter(m=>!m.parentElement?.closest('[data-ad-rendering-role=story_message]'));
+    const blocks=new Map(messages.map(m=>[m,postText(m)]));
+    const firstMessage=messages.find(m=>blocks.get(m));
+    const outerAuthors=new Set();
+    const sources=new Set();
+    const addAuthor=(element,author)=>{
+     if(!author)return;
+     if(firstMessage&&(firstMessage.compareDocumentPosition(element)&Node.DOCUMENT_POSITION_FOLLOWING)){
+      blocks.set(element,author);
+      sources.add(author);
+     }else{
+      outerAuthors.add(author);
+      if(!head.includes(author))head.push(author);
+     }
+    };
     for(const profile of u.querySelectorAll('[data-ad-rendering-role=profile_name]')){
-     if(!window.__fb.visible(profile)||profile.closest('blockquote')||(reactions&&!(profile.compareDocumentPosition(reactions)&Node.DOCUMENT_POSITION_FOLLOWING)))continue;
-     const author=profileName(profile);if(author&&!head.includes(author))head.push(author);
+     if(!window.__fb.visible(profile)||profile.closest('blockquote,[data-ad-rendering-role=story_message]')||(reactions&&!(profile.compareDocumentPosition(reactions)&Node.DOCUMENT_POSITION_FOLLOWING)))continue;
+     addAuthor(profile,profileName(profile));
     }
     /* A shared post's original author heads its own header without the profile_name marker: a
        linked heading (h3 on a profile, h4 in the feed, h5 for a reel shared in the feed) whose
@@ -157,7 +172,7 @@
     for(const h of u.querySelectorAll('h2,h3,h4,h5,h6')){
      const a=h.querySelector('a[href]');
      if(!a||!window.__fb.visible(h)||h.closest('blockquote,[data-ad-rendering-role=profile_name],[data-ad-rendering-role=story_message]')||h.querySelector('[data-ad-rendering-role=profile_name]')||(reactions&&!(h.compareDocumentPosition(reactions)&Node.DOCUMENT_POSITION_FOLLOWING)))continue;
-     const author=profileName(a);if(author&&!head.includes(author))head.push(author);
+     addAuthor(h,profileName(a));
     }
     const msg=g(u,'story_message');
     /* an unfilled card has no author or text yet: read it again once Facebook renders it */
@@ -184,7 +199,9 @@
        empty (BlindFB issue #16). */
     const svg=svgText(tlk);
     const linkTime=tlk&&!dt?svg||clean(tlk.innerText):'';
-    out.push({pos,url,alt:alt?canon(alt):'',author:head.join(' / '),aref,time:dt&&dt.text?dt.text:(svg||(ti<0?linkTime:ch[ti])),text:msgs(u).map(postText).filter(Boolean).reduce((all,t)=>all?all+(/[.!?…:]$/.test(all)?'\n\n':'.\n\n')+t:t,'')||attached(u),
+    const author=head.filter(part=>!sources.has(part)||outerAuthors.has(part)).join(' / ');
+    const ordered=[...blocks].sort(([a],[b])=>a===b?0:a.compareDocumentPosition(b)&Node.DOCUMENT_POSITION_FOLLOWING?-1:1);
+    out.push({pos,url,alt:alt?canon(alt):'',author,aref,time:dt&&dt.text?dt.text:(svg||(ti<0?linkTime:ch[ti])),text:ordered.map(([,text])=>text).filter(Boolean).reduce((all,t)=>all?all+(/[.!?…:]$/.test(all)?'\n\n':'.\n\n')+t:t,'')||attached(u),
       reaction_label:reactionLabel,reaction_pressed:pressed==='true'?true:pressed==='false'?false:null,
       r:num(g(u,'like_button')),c:num(g(u,'comment_button')),s:num(g(u,'share_button')),
       ad:SPON.test(svg)||/^Ad$/.test(svg)||ch.slice(0,12).some(c=>SPON.test(c)),hover});

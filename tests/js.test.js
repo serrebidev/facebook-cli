@@ -1290,6 +1290,24 @@ console.log('js removed-newest ok');
   delete global.document.getElementById;
   console.log('js feed shared author and svg ad label ok');
 
+  const ownMessage = { querySelectorAll: () => [] };
+  const originalMessage = { querySelectorAll: () => [] };
+  const orderedShare = [profileEl3, ownMessage, heading, originalMessage];
+  for (const element of orderedShare) {
+    element.compareDocumentPosition = other => orderedShare.indexOf(element) < orderedShare.indexOf(other) ? 4 : 2;
+  }
+  const sharedCard = {
+    ...card3,
+    querySelectorAll: sel => sel.includes('story_message') ? [ownMessage, originalMessage] :
+      sel === 'a[href]' ? [timeAnchor] : card3.querySelectorAll(sel),
+  };
+  global.window = { __fb: { ...F4, postCards: () => [sharedCard], vtext: () => ['Brandon Bracey', 'Tanya Warner', '1h'],
+    postText: el => el === ownMessage ? 'My comment' : el === originalMessage ? 'Original caption' : '' } };
+  new Function(fs.readFileSync(path.join(__dirname, '../js/feed.js'), 'utf8')).call(global.window);
+  const [ordered] = await global.window.__fbFeed.step();
+  assert.strictEqual(ordered.author, 'Brandon Bracey');
+  assert.strictEqual(ordered.text, 'My comment.\n\nTanya Warner.\n\nOriginal caption');
+
   // focusComposer: a mounted-but-hidden dialog (closed Notifications panel) must not block; a shown one must
   const tb = { focus() { global.document.activeElement = tb; } };
   const dlg = { isConnected: true, rects: 0, getClientRects() { return { length: this.rects }; }, innerText: 'Notifications', querySelector: () => null, querySelectorAll: () => [] };
