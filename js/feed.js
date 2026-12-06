@@ -155,7 +155,7 @@
     const addAuthor=(element,author)=>{
      if(!author)return;
      if(firstMessage&&(firstMessage.compareDocumentPosition(element)&Node.DOCUMENT_POSITION_FOLLOWING)){
-      blocks.set(element,author);
+      if(!sources.has(author))blocks.set(element,author);
       sources.add(author);
      }else{
       outerAuthors.add(author);
