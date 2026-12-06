@@ -167,7 +167,7 @@ async fn run_inner(d: &Daemon, argv: &[String], _cwd: &str, out: &Out) -> Res<()
         "deletechat" => crate::messenger::deletechat(d, &argv[1..], out).await,
         "chatmembers" => crate::messenger::chatmembers(d, &argv[1..], out).await,
         "msgreact" => crate::messenger::msgreact(d, &argv[1..], out).await,
-        "reply" => crate::messenger::send(d, &argv[1..], _cwd, out).await,
+        "reply" => crate::messenger::reply(d, &argv[1..], _cwd, out).await,
         "unlock" => crate::messenger::unlock(d, &argv[1..], out).await,
         "feed" => crate::feed::feed(d, &argv[1..], out).await,
         "posts" => crate::feed::posts(d, &argv[1..], out).await,

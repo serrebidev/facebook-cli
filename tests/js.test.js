@@ -784,11 +784,12 @@ console.log('js removed-newest ok');
     const article = i => ({
       getAttribute: () => null,
       closest: () => article._self || null,
+      matches: () => true,
       getBoundingClientRect: () => ({ right: 100, left: 0, width: 100, height: 10 }),
       querySelector: s => (s.includes('data-message-id') ? { getAttribute: () => 'm' + i } : s.includes('aria-label') ? {} : null),
       querySelectorAll: s => (s.includes('aria-label') ? [{ getAttribute: () => 'At 4:05 PM, Alice: msg ' + i }] : []),
     });
-    const mkArticle = i => { const a = article(i); a.closest = () => a; return a; };
+    const mkArticle = i => { const a = article(i); a.closest = () => a; a.getAttribute = k => k === 'data-message-id' ? 'm' + i : null; return a; };
     const log = {
       parentElement: null,
       clientHeight: 500,
@@ -835,11 +836,12 @@ console.log('js removed-newest ok');
     const article = i => ({
       getAttribute: () => null,
       closest: () => article._self || null,
+      matches: () => true,
       getBoundingClientRect: () => ({ right: 100, left: 0, width: 100, height: 10 }),
       querySelector: s => (s.includes('data-message-id') ? { getAttribute: () => 'm' + i } : s.includes('aria-label') ? {} : null),
       querySelectorAll: s => (s.includes('aria-label') ? [{ getAttribute: () => 'At 4:05 PM, Alice: msg ' + i }] : []),
     });
-    const mkArticle = i => { const a = article(i); a.closest = () => a; return a; };
+    const mkArticle = i => { const a = article(i); a.closest = () => a; a.getAttribute = k => k === 'data-message-id' ? 'm' + i : null; return a; };
     const log = {
       parentElement: null,
       clientHeight: 500,
