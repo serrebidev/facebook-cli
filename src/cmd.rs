@@ -38,9 +38,13 @@ fn members_extra_secs(argv: &[String]) -> u64 {
 /// Over FB_TIMEOUT for `unlock`, so the default limit never cuts a verifying restore short.
 const UNLOCK_EXTRA_SECS: u64 = 300;
 
-pub async fn run(d: &Daemon, argv: &[String], cwd: &str, out: &Out) -> Res<()> {
+/// The per-command ceiling `run` enforces. The client mirrors it (plus
+/// slack) as its read deadline, so a daemon that wedges outside this
+/// timeout — a dead socket, a stuck eval — fails the call instead of
+/// hanging the CLI forever.
+pub fn command_limit(argv: &[String]) -> u64 {
     // login waits for a human (Allow click, checkbox, 2FA): it has its own, longer limits
-    let limit = if argv.first().map(String::as_str) == Some("login") {
+    if argv.first().map(String::as_str) == Some("login") {
         1200
     } else {
         let base: u64 = std::env::var("FB_TIMEOUT")
@@ -70,7 +74,11 @@ pub async fn run(d: &Daemon, argv: &[String], cwd: &str, out: &Out) -> Res<()> {
             0
         };
         base + files * 130 + post + unlock + members_extra_secs(argv) + pokes_extra_secs(argv)
-    };
+    }
+}
+
+pub async fn run(d: &Daemon, argv: &[String], cwd: &str, out: &Out) -> Res<()> {
+    let limit = command_limit(argv);
     match tokio::time::timeout(
         std::time::Duration::from_secs(limit),
         run_inner(d, argv, cwd, out),
@@ -179,7 +187,27 @@ async fn run_inner(d: &Daemon, argv: &[String], _cwd: &str, out: &Out) -> Res<()
 
 #[cfg(test)]
 mod tests {
-    use super::{members_extra_secs, pokes_extra_secs};
+    use super::{command_limit, members_extra_secs, pokes_extra_secs};
+
+    #[test]
+    fn command_limit_matches_the_daemon_ceiling() {
+        // The client mirrors these numbers as its read deadline, so they
+        // are pinned here: if the daemon's ceiling moves, this fails and
+        // the client's deadline is revisited with it.
+        assert_eq!(command_limit(&argv(&["feed", "-n", "20"])), 150);
+        assert_eq!(command_limit(&argv(&["login"])), 1200);
+        assert_eq!(command_limit(&argv(&["login", "--visible"])), 1200);
+        assert_eq!(command_limit(&argv(&["unlock"])), 150 + 300);
+        assert_eq!(command_limit(&argv(&["post", "hi"])), 150 + 120);
+        assert_eq!(
+            command_limit(&argv(&["send", "x", "--file=a", "--img=b"])),
+            150 + 260
+        );
+        assert_eq!(
+            command_limit(&argv(&["members", "g", "-n", "5000"])),
+            150 + 95
+        );
+    }
 
     fn argv(a: &[&str]) -> Vec<String> {
         a.iter().map(|s| s.to_string()).collect()

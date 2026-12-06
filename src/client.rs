@@ -90,23 +90,51 @@ pub fn run(argv: Vec<String>) -> i32 {
         eprintln!("daemon write failed");
         return 2;
     }
+    // Read deadline matched to the daemon's own per-command limit (plus
+    // slack for the answer to arrive): the daemon enforces that limit on
+    // the work it runs, but a daemon wedged outside it — a dead socket, a
+    // stuck eval — would otherwise leave this loop waiting forever. A
+    // batch runs its lines back to back, each under its own limit, so for
+    // a batch the deadline is on silence between frames instead of on the
+    // whole answer.
+    let batch = argv.first().map(String::as_str) == Some("batch");
+    let window = Duration::from_secs(crate::cmd::command_limit(&argv) + 60);
+    let mut deadline = Instant::now() + window;
     let stdout = std::io::stdout();
     let mut stdout = stdout.lock();
     loop {
+        let remaining = deadline.saturating_duration_since(Instant::now());
+        if remaining.is_zero() || s.set_read_timeout(Some(remaining)).is_err() {
+            eprintln!("daemon did not answer within {}s", window.as_secs());
+            return 2;
+        }
         match proto::read_frame(&mut s) {
             Ok((OUT, d)) => {
+                if batch {
+                    deadline = Instant::now() + window;
+                }
                 if stdout.write_all(&d).is_err() {
                     return 0;
                 }
                 let _ = stdout.flush();
             }
             Ok((ERR, d)) => {
+                if batch {
+                    deadline = Instant::now() + window;
+                }
                 let _ = std::io::stderr().write_all(&d);
             }
             Ok((EXIT, d)) => return d.first().copied().unwrap_or(0) as i32,
             Ok(_) => {}
-            Err(_) => {
-                eprintln!("daemon connection lost");
+            Err(e) => {
+                if matches!(
+                    e.kind(),
+                    std::io::ErrorKind::WouldBlock | std::io::ErrorKind::TimedOut
+                ) {
+                    eprintln!("daemon did not answer within {}s", window.as_secs());
+                } else {
+                    eprintln!("daemon connection lost");
+                }
                 return 2;
             }
         }
