@@ -381,6 +381,25 @@ impl Resolved {
     }
 }
 
+/// Whether a name lookup should spend a fresh scan. `age` is the age of the
+/// data `found` was computed from; `chat_list` reports ZERO when a scan has
+/// just run for this call, so a ZERO age means the one-scan budget is spent
+/// and no rescan is allowed — that bound is what keeps a name lookup from
+/// hanging through two full 60 s scans. With cached data, rescan only when
+/// the question is unsettled: a unique exact match that could not be
+/// confirmed unique (`found` is None), or an empty result the data cannot
+/// prove (a partial scan, or a complete one old enough for a new chat to
+/// have appeared since it ran).
+fn resolve_needs_rescan(found: &Option<(Vec<Chat>, bool)>, complete: bool, age: Duration) -> bool {
+    if age == Duration::ZERO {
+        return false;
+    }
+    match found {
+        None => true,
+        Some((hits, _)) => hits.is_empty() && (!complete || age > Duration::from_secs(30)),
+    }
+}
+
 pub async fn resolve(d: &Daemon, b: &std::sync::Arc<Browser>, spec: &str) -> Res<Resolved> {
     if let Some(p) = d.refs.get(spec) {
         return Resolved::path(thread_of_profile(&p));
@@ -444,24 +463,28 @@ pub async fn resolve(d: &Daemon, b: &std::sync::Arc<Browser>, spec: &str) -> Res
     };
     // the deep list: an exact name may sit below a partial match ("Alice Work" vs "Alice")
     let (list1, complete1, age1) = chat_list(d, b, RESOLVE_DEPTH, RESOLVE_TTL).await?;
-    let trustworthy1 = complete1;
-    let mut found = find(&list1, trustworthy1);
-    // A rescan only helps when the first look was incomplete or its data is
-    // old enough for a new chat to have appeared since. A complete scan that
-    // just ran cannot gain entries from an immediate second pass, and on a
-    // slow machine that second full scan is what pushes a name lookup past
-    // the caller's timeout.
-    let stale = !complete1 || age1 > Duration::from_secs(30);
-    if stale && (matches!(&found, Some((hits, _)) if hits.is_empty()) || found.is_none()) {
+    let mut found = find(&list1, complete1);
+    let mut complete = complete1;
+    // Bound the wait: at most one fresh scan per lookup. When the data on
+    // hand is cached and cannot settle the question, one fresh scan may.
+    // But when a scan has just run (age ZERO) and still could not settle
+    // it, a second full scan only doubles the caller's wait — each scan
+    // can eat the whole 60 s page budget — so fail honestly instead and
+    // point at the Chats list, where the row carries a ref that resolves
+    // instantly.
+    if resolve_needs_rescan(&found, complete1, age1) {
         let (list2, complete2, _age2) = chat_list(d, b, RESOLVE_DEPTH, Duration::ZERO).await?;
-        let trustworthy2 = complete2;
-        found = find(&list2, trustworthy2);
+        complete = complete2;
+        found = find(&list2, complete2);
     }
     // never guess at uniqueness: fail closed instead of risking the wrong recipient
     let (hits, exact) = found.ok_or_else(|| {
-        format!("could not finish scanning your chat list to confirm '{spec}' is unique; try again, or use a ref/id")
+        format!("could not finish scanning your chat list to confirm '{spec}' is unique — open it from the Chats list instead, or try again")
     })?;
     match hits.len() {
+        0 if !complete => Err(format!(
+            "could not find '{spec}': the chat list scan did not finish, so the chat may sit further down the list — open it from the Chats list instead"
+        )),
         0 => Err(format!("no chat matches '{spec}' (try `fb chats`)")),
         1 => Ok(Resolved {
             path: hits[0].path.clone(),
@@ -1400,5 +1423,32 @@ mod tests {
         assert_eq!(flags(&c("/messages/t/1/", false, false)), "-");
         assert_eq!(flags(&c("/messages/e2ee/t/1/", true, false)), "!e");
         assert_eq!(flags(&c("/messages/t/1/", false, true)), "g");
+    }
+
+    #[test]
+    fn resolve_rescans_at_most_once_and_only_when_unsettled() {
+        let hit = Chat {
+            path: "/messages/t/1/".into(),
+            name: "Alice".into(),
+            preview: String::new(),
+            time: String::new(),
+            unread: false,
+            group: false,
+            presence: String::new(),
+        };
+        let settled = Some((vec![hit], false));
+        let empty: Option<(Vec<Chat>, bool)> = Some((Vec::new(), false));
+        let cached = Duration::from_secs(10);
+        // a settled answer never rescans
+        assert!(!resolve_needs_rescan(&settled, false, cached));
+        assert!(!resolve_needs_rescan(&empty, true, cached));
+        // unsettled cached data may spend the one fresh scan
+        assert!(resolve_needs_rescan(&None, false, cached));
+        assert!(resolve_needs_rescan(&empty, false, cached));
+        assert!(resolve_needs_rescan(&empty, true, Duration::from_secs(60)));
+        // H1: a scan that just ran (age ZERO) and still could not settle
+        // the question must NOT trigger a second full scan
+        assert!(!resolve_needs_rescan(&None, false, Duration::ZERO));
+        assert!(!resolve_needs_rescan(&empty, false, Duration::ZERO));
     }
 }
