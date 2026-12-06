@@ -234,7 +234,9 @@ const F = global.window.__fb;
 // card header, not an attribution for a caption that does not exist.
 (async () => {
   const vm = require('vm');
-  const time = {getAttribute: () => '/fixture/posts/100'};
+  const time = {getAttribute: () => '/fixture/posts/100',
+    // The fork's step() also reads the timestamp link's position for the author ref.
+    compareDocumentPosition: () => 4};
   const sharer = {innerText: 'Fixture User', closest: () => null, querySelector: () => null};
   const own = {text: 'Existing profile post', querySelectorAll: () => []};
   const source = {innerText: 'Doughnut Love', closest: () => null};
