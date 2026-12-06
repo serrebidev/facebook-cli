@@ -134,13 +134,27 @@ pub async fn ax(d: &Daemon, args: &[String], out: &Out) -> Res<()> {
     Ok(())
 }
 
-pub async fn status(d: &Daemon, out: &Out) -> Res<()> {
+pub async fn status(d: &Daemon, args: &[String], out: &Out) -> Res<()> {
+    let force_verify = match args {
+        [] => false,
+        [flag] if flag == "--verify" => true,
+        _ => return Err("usage: status [--verify]".into()),
+    };
     let b = d.browser_show(false).await?;
     out.line(format!("browser ok, tabs idle={}", b.idle_count().await));
-    if crate::session::logged_in(&b.cdp).await {
-        out.line(format!("logged in as {}", crate::ops::uid(d, &b).await?));
-    } else {
+    if !crate::session::logged_in(&b.cdp).await {
         out.line(crate::session::NOT_LOGGED_IN);
+        return Ok(());
     }
+    // A c_user cookie proves nothing about a session Facebook has revoked: until this daemon
+    // run holds a verified session (or --verify forces a fresh check), run the same page-load
+    // test `fb login` runs, so a revoked session reports signed out here instead of failing
+    // one command later.
+    let verified = b.session_ok.load(std::sync::atomic::Ordering::SeqCst);
+    if (force_verify || !verified) && !crate::session::verify_session(&b).await {
+        out.line(crate::session::NOT_LOGGED_IN);
+        return Ok(());
+    }
+    out.line(format!("logged in as {}", crate::ops::uid(d, &b).await?));
     Ok(())
 }

@@ -282,10 +282,11 @@ pub async fn ensure(d: &Daemon, b: &Arc<crate::browser::Browser>, out: &Out) -> 
         // whichever account was imported, the chats cached for a previous login are not its chats
         d.reset_account_caches().await;
     }
-    b.stale_session
-        .store(false, std::sync::atomic::Ordering::SeqCst);
-    b.session_ok
-        .store(true, std::sync::atomic::Ordering::SeqCst);
+    // A c_user cookie proves nothing about a session Facebook has revoked: run the same
+    // page-load test `login` runs before anything in this daemon run trusts the session.
+    if !verify_session(b).await {
+        return Err(EXPIRED.into());
+    }
     Ok(())
 }
 
@@ -296,6 +297,25 @@ async fn session_accepted(b: &Arc<crate::browser::Browser>) -> bool {
         return true;
     };
     !matches!(b.goto(&t, "https://www.facebook.com/").await, Err(e) if e == NOT_LOGGED_IN)
+}
+
+/// Run [`session_accepted`] and record the verdict for this daemon run: an accepted session sets
+/// `session_ok` (later checks skip the page load); an explicit rejection clears it and marks the
+/// session stale, so later commands fail with EXPIRED instead of trusting the cookies.
+pub(crate) async fn verify_session(b: &Arc<crate::browser::Browser>) -> bool {
+    if session_accepted(b).await {
+        b.stale_session
+            .store(false, std::sync::atomic::Ordering::SeqCst);
+        b.session_ok
+            .store(true, std::sync::atomic::Ordering::SeqCst);
+        true
+    } else {
+        b.session_ok
+            .store(false, std::sync::atomic::Ordering::SeqCst);
+        b.stale_session
+            .store(true, std::sync::atomic::Ordering::SeqCst);
+        false
+    }
 }
 
 /// `fb login [--visible] [--from <port|ws-url> [--close-source]]`
