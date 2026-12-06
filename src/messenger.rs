@@ -1483,4 +1483,29 @@ mod tests {
         assert_eq!(flags(&c("/messages/e2ee/t/1/", true, false)), "!e");
         assert_eq!(flags(&c("/messages/t/1/", false, true)), "g");
     }
+
+    /// The BlindFB app↔backend contract: these are the exact argument
+    /// vectors BlindFB's builders send (crates/core/src/fb.rs `read_args`,
+    /// `read_all_args`, `reply_args` in the BlindFB repo, which pins this
+    /// backend by version). If the parser stops accepting one of them,
+    /// Messenger breaks on users' machines — fail here instead. (BlindFB
+    /// function audit C1: a .117 backend rejected the `--ids` and
+    /// `--message-id` the app sends, and every read/reply failed.)
+    #[test]
+    fn blindfb_messenger_contract_args_parse() {
+        let vec = |args: &[&str]| args.iter().map(|s| s.to_string()).collect::<Vec<_>>();
+        // fb read <chat> -n N --ids
+        crate::ops::parse(&vec(&["Some Chat", "-n", "20", "--ids"]), &[], &["all", "ids"])
+            .unwrap();
+        // fb read <chat> --all --ids
+        crate::ops::parse(&vec(&["Some Chat", "--all", "--ids"]), &[], &["all", "ids"])
+            .unwrap();
+        // fb reply --message-id=<id> [--file=<path>]... -- <chat> <text>
+        let a = parse_send_args(
+            &vec(&["--message-id=mid.123", "--file=/tmp/a.jpg", "--", "Some Chat", "hello"]),
+            true,
+        )
+        .unwrap();
+        assert_eq!(a.opt("message-id"), Some("mid.123"));
+    }
 }
