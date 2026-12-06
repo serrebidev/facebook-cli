@@ -171,7 +171,7 @@
        first link is the name. */
     for(const h of u.querySelectorAll('h2,h3,h4,h5,h6')){
      const a=h.querySelector('a[href]');
-     if(!a||!window.__fb.visible(h)||h.closest('blockquote,[data-ad-rendering-role=profile_name],[data-ad-rendering-role=story_message]')||h.querySelector('[data-ad-rendering-role=profile_name]')||(reactions&&!(h.compareDocumentPosition(reactions)&Node.DOCUMENT_POSITION_FOLLOWING)))continue;
+     if(!a||!window.__fb.visible(h)||h.closest('blockquote,[data-ad-rendering-role=profile_name],[data-ad-rendering-role=story_message],[data-ad-rendering-role=title],[data-ad-rendering-role=description]')||h.querySelector('[data-ad-rendering-role=profile_name]')||(reactions&&!(h.compareDocumentPosition(reactions)&Node.DOCUMENT_POSITION_FOLLOWING)))continue;
      addAuthor(h,profileName(a));
     }
     const msg=g(u,'story_message');
@@ -298,8 +298,12 @@
   },
   async expand(){
    const pending=[];
+   /* Nested messages can expose the same toggle. A second press can undo the first. */
+   const pressed=new Set();
    for(const card of postCards()){
     for(const msg of msgs(card))for(const b of more(msg)){
+     if(pressed.has(b))continue;
+     pressed.add(b);
      pending.push(msg);window.__fb.press(b);
     }
    }

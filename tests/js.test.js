@@ -1292,14 +1292,16 @@ console.log('js removed-newest ok');
 
   const ownMessage = { querySelectorAll: () => [] };
   const originalMessage = { querySelectorAll: () => [] };
-  const orderedShare = [profileEl3, ownMessage, heading, originalMessage];
+  const attachmentHeading = {...heading, closest: sel => sel.includes('role=title]') ? {} : null,
+    querySelector: sel => sel === 'a[href]' ? {...sharedAnchor, innerText: 'Article title'} : null};
+  const orderedShare = [profileEl3, ownMessage, heading, originalMessage, attachmentHeading];
   for (const element of orderedShare) {
     element.compareDocumentPosition = other => orderedShare.indexOf(element) < orderedShare.indexOf(other) ? 4 : 2;
   }
   const sharedCard = {
     ...card3,
     querySelectorAll: sel => sel.includes('story_message') ? [ownMessage, originalMessage] :
-      sel === 'a[href]' ? [timeAnchor] : card3.querySelectorAll(sel),
+      sel === 'a[href]' ? [timeAnchor] : sel === 'h2,h3,h4,h5,h6' ? [heading, attachmentHeading] : card3.querySelectorAll(sel),
   };
   global.window = { __fb: { ...F4, postCards: () => [sharedCard], vtext: () => ['Brandon Bracey', 'Tanya Warner', '1h'],
     postText: el => el === ownMessage ? 'My comment' : el === originalMessage ? 'Original caption' : '' } };
@@ -1307,6 +1309,15 @@ console.log('js removed-newest ok');
   const [ordered] = await global.window.__fbFeed.step();
   assert.strictEqual(ordered.author, 'Brandon Bracey');
   assert.strictEqual(ordered.text, 'My comment.\n\nTanya Warner.\n\nOriginal caption');
+  let presses = 0;
+  const more = {innerText: 'See more'};
+  ownMessage.querySelectorAll = originalMessage.querySelectorAll = () => [more];
+  global.window.__fb.press = () => {
+    presses++;
+    queueMicrotask(() => { more.innerText = 'See less'; });
+  };
+  await global.window.__fbFeed.expand();
+  assert.strictEqual(presses, 1, 'nested messages share a single expansion control');
 
   // focusComposer: a mounted-but-hidden dialog (closed Notifications panel) must not block; a shown one must
   const tb = { focus() { global.document.activeElement = tb; } };
