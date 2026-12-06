@@ -66,6 +66,7 @@ OTHER
   batch \"cmd\" \"cmd\" ...             run commands in parallel (or one per stdin line); output grouped under `## i cmd`
   login [--visible] [--from port|ws-url]   first run: copies your Chrome's Facebook session (one Allow click)
         --close-source closes the explicit source browser after reading its session
-  --version | status | stop (daemon; hidden browser keeps running) | quit (daemon + hidden browser) | eval [url] <js> | shot <file> [url] | ax [url]
+  logout                              sign out for real: clears the Facebook session in fb's profile (stop/quit keep the sign-in)
+  --version | status | stop (daemon; hidden browser keeps running; sign-in kept) | quit (daemon + hidden browser; sign-in kept) | eval [url] <js> | shot <file> [url] | ax [url]
 Env (read by the daemon when it starts: `fb quit` to apply a change): FB_TIMEOUT=sec per command (150), FB_PROFILE=dir (non-WSL), FB_CDP=port|ws-url (use your own Chrome).
 Each command runs in its own tab: invoke several at once (shell & or batch) for concurrency.";

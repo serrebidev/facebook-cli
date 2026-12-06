@@ -112,6 +112,7 @@ async fn run_inner(d: &Daemon, argv: &[String], _cwd: &str, out: &Out) -> Res<()
             Ok(())
         }
         "login" => crate::session::login(d, &argv[1..], out).await,
+        "logout" => crate::session::logout(d, out).await,
         "help" | "-h" | "--help" => {
             out.line(crate::help::HELP);
             Ok(())

@@ -43,6 +43,9 @@ pub struct Daemon {
     pub account: tokio::sync::RwLock<()>,
     /// a `login --visible` is waiting for the user: ordinary commands must not run in its browser
     pub login_active: std::sync::atomic::AtomicBool,
+    /// set by `logout`: `session::ensure` must not silently re-import a session until the next
+    /// explicit `login` (a daemon restart forgets it, like a fresh app start)
+    pub signed_out: std::sync::atomic::AtomicBool,
     /// request secret (Windows only; see ipc)
     pub token: Option<String>,
     /// serializes browser (re)creation and the headless/visible switch of `login --visible`
@@ -336,6 +339,7 @@ async fn run() {
         gate: Mutex::new(()),
         account: tokio::sync::RwLock::new(()),
         login_active: Default::default(),
+        signed_out: Default::default(),
         import_lock: Mutex::new(()),
         inflight: Default::default(),
         last: std::sync::Mutex::new(std::time::Instant::now()),

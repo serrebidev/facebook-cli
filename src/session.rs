@@ -268,7 +268,9 @@ pub async fn ensure(d: &Daemon, b: &Arc<crate::browser::Browser>, out: &Out) -> 
         return Err(EXPIRED.into());
     }
     if !logged_in(&b.cdp).await {
-        if out.no_auto_import {
+        if out.no_auto_import || d.signed_out.load(std::sync::atomic::Ordering::SeqCst) {
+            // an explicit `fb logout` ends the session until the next explicit `fb login`:
+            // silently re-importing here would undo the sign-out on the very next command
             return Err(NOT_LOGGED_IN.into());
         }
         // invalidate BEFORE the cookies change (commands that start from now on re-check the account),
@@ -305,6 +307,9 @@ pub async fn login(d: &Daemon, args: &[String], out: &Out) -> Res<()> {
     if a.flag("close-source") && (source.is_none() || a.flag("visible")) {
         return Err("--close-source requires an explicit --from browser".into());
     }
+    // an explicit login renews the session `logout` ended
+    d.signed_out
+        .store(false, std::sync::atomic::Ordering::SeqCst);
     if a.flag("visible") {
         return login_visible(d, out).await;
     }
@@ -335,6 +340,34 @@ pub async fn login(d: &Daemon, args: &[String], out: &Out) -> Res<()> {
         "logged in as {} (copied {n} cookies from your Chrome; nothing else changed)",
         crate::ops::uid(d, &b).await?
     ));
+    Ok(())
+}
+
+/// `fb logout`: end the Facebook session in fb's profile for real. `stop`/`quit` only stop the
+/// daemon and keep the profile's cookies, so the session silently restores on the next command;
+/// this clears the cookies, drops the daemon's browser, forgets the account's caches, and marks
+/// the daemon signed out so `ensure` cannot silently re-import a session before the next
+/// explicit `fb login`.
+pub async fn logout(d: &Daemon, out: &Out) -> Res<()> {
+    let _swap = d.account.write().await; // waits for running mutations, blocks new ones
+    if out.cancelled() {
+        return Err("cancelled by client; the session was not changed".into());
+    }
+    // browser_show refuses while a visible login is active, which is what we want here too
+    let b = d.browser_show(false).await?;
+    d.reset_account_caches().await; // before the cookies change, so in-flight readers notice
+    b.cdp.call(None, "Storage.clearCookies", json!({})).await?;
+    if logged_in(&b.cdp).await {
+        return Err("the Facebook cookies could not be cleared; you are still signed in".into());
+    }
+    d.reset_account_caches().await;
+    d.signed_out
+        .store(true, std::sync::atomic::Ordering::SeqCst);
+    if connect::managed() {
+        // close fb's own browser so nothing can write the session back into the profile
+        d.drop_browser(true).await;
+    }
+    out.line("signed out: the Facebook session in fb's profile was cleared");
     Ok(())
 }
 
