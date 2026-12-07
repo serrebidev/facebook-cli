@@ -294,7 +294,7 @@ async fn collect_saved(d: &Daemon, b: &Browser, t: &Tab, args: &Args, out: &Out)
             } else {
                 format!("{kind}: {text}")
             };
-            out.line(&format_post(d, &Post {
+            out.line(format_post(d, &Post {
                 author: item["author"].as_str().unwrap_or("").to_string(),
                 stats: "0/0/0".to_string(),
                 text,
