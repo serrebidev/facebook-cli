@@ -898,6 +898,24 @@ async fn attach(b: &std::sync::Arc<Browser>, t: &Tab, name: &str, bytes: &[u8]) 
     Ok(())
 }
 
+/// Lines printed for a successful `unlock`: the human-readable prose first,
+/// then a machine line — exactly `unlocked` or `verifying` — as the LAST
+/// line. BlindFB matches on that last line only, so rewording the prose can
+/// never flip a still-restoring restore into "Messenger unlocked."
+pub fn unlock_lines(verifying: bool) -> [&'static str; 2] {
+    if verifying {
+        [
+            "PIN accepted; Facebook is still restoring your chat history — it finishes in the background while BlindFB stays open",
+            "verifying",
+        ]
+    } else {
+        [
+            "PIN accepted; Facebook has finished restoring your chat history",
+            "unlocked",
+        ]
+    }
+}
+
 pub async fn unlock(d: &Daemon, args: &[String], out: &Out) -> Res<()> {
     let pin = args
         .first()
@@ -939,11 +957,15 @@ pub async fn unlock(d: &Daemon, args: &[String], out: &Out) -> Res<()> {
         // the PIN was accepted, Facebook is still working.
         match b.eval(&t, "window.__fb.pinDone(240000)").await? {
             Value::Bool(true) => {
-                out.line("unlocked");
+                for line in unlock_lines(false) {
+                    out.line(line);
+                }
                 Ok(false)
             }
             Value::String(s) if s == "VERIFYING" => {
-                out.line("PIN accepted; Facebook is still restoring your chat history — it finishes in the background while BlindFB stays open");
+                for line in unlock_lines(true) {
+                    out.line(line);
+                }
                 Ok(true)
             }
             Value::String(s) => Err(s),
@@ -1295,6 +1317,18 @@ pub async fn msgreact(d: &Daemon, args: &[String], out: &Out) -> Res<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn unlock_output_ends_with_the_machine_line_for_both_outcomes() {
+        // BlindFB decides "still restoring" from the LAST line only; the
+        // prose above it is display text and may be reworded freely.
+        let done = unlock_lines(false);
+        assert_eq!(done.last(), Some(&"unlocked"));
+        assert!(done[0].contains("finished restoring"));
+        let verifying = unlock_lines(true);
+        assert_eq!(verifying.last(), Some(&"verifying"));
+        assert!(verifying[0].contains("still restoring"));
+    }
 
     #[test]
     fn attachments_are_validated_before_any_browser_work() {

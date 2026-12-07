@@ -304,34 +304,34 @@ try{
  });
  await check('explicit unlock opens persisted Enter PIN banner',async()=>{
   await evaluate('localStorage.pinStyle=JSON.stringify("banner");localStorage.restored="true";localStorage.removeItem("unlocked");JSON.stringify(true)');
-  assert.match(await fb('unlock','1234'),/^unlocked/);
+  assert.match(await fb('unlock','1234'),/^unlocked$/m);
   assert.equal(await evaluate('JSON.stringify(JSON.parse(localStorage.unlocked))'),true);
  });
  await check('unlock types a segmented PIN and presses Continue',async()=>{
   await evaluate('localStorage.restored="false";localStorage.pinStyle=JSON.stringify("segmented");localStorage.removeItem("unlocked");JSON.stringify(true)');
-  assert.match(await fb('unlock','1234'),/^unlocked/);
+  assert.match(await fb('unlock','1234'),/^unlocked$/m);
   assert.equal(await evaluate('JSON.stringify(JSON.parse(localStorage.unlocked))'),true);
  });
  await check('unlock walks a staged restore flow to the PIN field',async()=>{
   await evaluate('localStorage.restored="false";localStorage.pinStyle=JSON.stringify("staged");localStorage.removeItem("unlocked");JSON.stringify(true)');
-  assert.match(await fb('unlock','1234'),/^unlocked/);
+  assert.match(await fb('unlock','1234'),/^unlocked$/m);
   assert.equal(await evaluate('JSON.stringify(JSON.parse(localStorage.unlocked))'),true);
   await evaluate('localStorage.pinStyle=JSON.stringify("segmented");localStorage.restored="true";JSON.stringify(true)');
  });
  await check('unlock opens restore from a plain link entry',async()=>{
   await evaluate('localStorage.restored="false";localStorage.pinStyle=JSON.stringify("link");localStorage.removeItem("unlocked");JSON.stringify(true)');
-  assert.match(await fb('unlock','1234'),/^unlocked/);
+  assert.match(await fb('unlock','1234'),/^unlocked$/m);
   assert.equal(await evaluate('JSON.stringify(JSON.parse(localStorage.unlocked))'),true);
  });
  await check('unlock opens restore from a long banner button',async()=>{
   await evaluate('localStorage.restored="false";localStorage.pinStyle=JSON.stringify("banner");localStorage.removeItem("unlocked");JSON.stringify(true)');
-  assert.match(await fb('unlock','1234'),/^unlocked/);
+  assert.match(await fb('unlock','1234'),/^unlocked$/m);
   assert.equal(await evaluate('JSON.stringify(JSON.parse(localStorage.unlocked))'),true);
   await evaluate('localStorage.pinStyle=JSON.stringify("segmented");localStorage.restored="true";JSON.stringify(true)');
  });
  await check('unlock finds the single PIN field in the real restore prompt',async()=>{
   await evaluate('localStorage.restored="false";localStorage.pinStyle=JSON.stringify("real");localStorage.removeItem("unlocked");JSON.stringify(true)');
-  assert.match(await fb('unlock','123456'),/^unlocked/);
+  assert.match(await fb('unlock','123456'),/^unlocked$/m);
   assert.equal(await evaluate('JSON.stringify(JSON.parse(localStorage.unlocked))'),true);
   await evaluate('localStorage.pinStyle=JSON.stringify("segmented");localStorage.restored="true";JSON.stringify(true)');
  });
@@ -349,7 +349,7 @@ try{
   // the fixture only sets restored on the "Don't restore messages" path.
   assert.equal(await evaluate('localStorage.getItem("restored")==="false"'),true);
   assert.equal(await evaluate('JSON.stringify(JSON.parse(localStorage.messages||"[]").filter(x=>x==="must not send while locked").length)'),0);
-  assert.match(await fb('unlock','1234'),/^unlocked/);
+  assert.match(await fb('unlock','1234'),/^unlocked$/m);
   assert.equal(await evaluate('JSON.stringify(JSON.parse(localStorage.unlocked))'),true);
   await evaluate('localStorage.pinStyle=JSON.stringify("segmented");localStorage.restored="true";JSON.stringify(true)');
  });
