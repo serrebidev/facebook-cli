@@ -2078,3 +2078,17 @@ console.log('js removed-newest ok');
   assert(out.lines.some(l => l.startsWith('name\tMichal Suchy')), 'profile name line missing: ' + JSON.stringify(out.lines));
   console.log('js profile no-tablist ok');
 })().catch(e => { console.error(e); process.exit(1); });
+
+// msgReactRemove picks the viewer's own reaction in the picker by its
+// pressed/checked mark only — never by position or by elimination.
+{
+  const vm = require('vm');
+  const G = { sleep: async () => {}, clean: s => String(s || '').trim(), vtext: () => '', waitFor: async f => f(), dismissRestore: async () => {} };
+  const ctx = vm.createContext({ window: { __fb: G }, document: { querySelectorAll: () => [], querySelector: () => null }, location: { href: 'https://www.messenger.com/' } });
+  vm.runInContext(fs.readFileSync(path.join(__dirname, '../js/msg.js'), 'utf8'), ctx);
+  assert.strictEqual(typeof G.msgReactRemove, 'function');
+  assert.strictEqual(G.msgReactPick([{ pressed: false }, { pressed: false }]), -1, 'nothing marked = nothing to remove');
+  assert.strictEqual(G.msgReactPick([{ pressed: false }, { pressed: true }, { pressed: false }]), 1, 'the pressed button is mine');
+  assert.strictEqual(G.msgReactPick([{ checked: true }]), 0, 'aria-checked also marks mine');
+  assert.strictEqual(G.msgReactPick([]), -1);
+}

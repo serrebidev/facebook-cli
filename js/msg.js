@@ -920,7 +920,64 @@
   if(!ok)return 'the reaction did not land on the message';
   return{text:'reacted '+emoji+' to '+(t.m.sender||'a message')+': '+(t.m.text||'['+(t.m.att||'attachment')+']')};
  };
- const messagesWithId=(log,id)=>[...log.querySelectorAll('[role=article]')]
+ // Which picker button is the viewer's own applied reaction? Messenger
+// marks it pressed/checked. Pure so tests can pin it: anything else
+// would be a guess, and a guessed press could remove nothing or toggle
+// the wrong thing. Returns the index, or -1 when none is marked.
+F.msgReactPick=btns=>{for(let i=0;i<btns.length;i++){if(btns[i].pressed||btns[i].checked)return i;}return -1;};
+// Remove the viewer's own reaction from one message: open its reaction
+// picker, press the button Messenger marks as mine (pressing it again
+// toggles it off), and verify. No reaction of mine = a clean no-op.
+F.msgReactRemove=async(match,nth=0)=>{
+ const t=await F.msgTarget(match,nth);
+ if(!t)return match?'no message contains that text':'no message found in this chat';
+ const what=(t.m.sender||'a message')+': '+(t.m.text||'['+(t.m.att||'attachment')+']');
+ if(!t.m.re)return{text:'you have no reaction on '+what+'; nothing to remove'};
+ const btn=await F.msgToolbarBtn(t.a,/react|emoji|cảm xúc|réagir/i);
+ if(!btn)return 'no react button on that message';
+ const pickerBtns=()=>{
+  const pops=[...document.querySelectorAll('[role=dialog],[role=menu]')].filter(e=>e.getBoundingClientRect().width>0&&!e.querySelector('[role=log]'));
+  for(const p of pops.reverse()){
+   const b=[...p.querySelectorAll('[role=button],button')];
+   if(b.length)return b;
+  }
+  return null;
+ };
+ F.press(btn);
+ const mine=await waitFor(()=>{
+  const b=pickerBtns();
+  if(!b)return null;
+  const idx=F.msgReactPick(b.map(e=>({pressed:e.getAttribute('aria-pressed')==='true',checked:e.getAttribute('aria-checked')==='true'})));
+  return idx>=0?b[idx]:null;
+ },4000,100);
+ if(!mine){
+  try{document.dispatchEvent(new KeyboardEvent('keydown',{key:'Escape',bubbles:true}));}catch(_){}
+  return{text:'you have no reaction on '+what+'; nothing to remove'};
+ }
+ const emoji=Object.values(REACT_EMOJI).find(e=>(mine.textContent||'').includes(e))||'';
+ F.press(mine);
+ let ok=await waitFor(()=>{
+  const again=F.msgScan(match,nth);
+  return !!again&&(!emoji||!again.m.re.includes(emoji));
+ },3000,150);
+ if(!ok){
+  // Someone else may share the emoji, so its presence proves nothing:
+  // re-open the picker and check that nothing is marked as mine now.
+  const again=F.msgScan(match,nth);
+  const btn2=again&&await F.msgToolbarBtn(again.a,/react|emoji|cảm xúc|réagir/i);
+  if(btn2){
+   F.press(btn2);
+   ok=await waitFor(()=>{
+    const b=pickerBtns();
+    return !!b&&F.msgReactPick(b.map(e=>({pressed:e.getAttribute('aria-pressed')==='true',checked:e.getAttribute('aria-checked')==='true'})))<0;
+   },3000,150);
+   try{document.dispatchEvent(new KeyboardEvent('keydown',{key:'Escape',bubbles:true}));}catch(_){}
+  }
+ }
+ if(!ok)return 'the reaction is still on the message';
+ return{text:'removed your reaction from '+what};
+};
+const messagesWithId=(log,id)=>[...log.querySelectorAll('[role=article]')]
   .filter(a=>!a.parentElement?.closest('[role=article]')&&F.parseMessage(a,log).id===id);
  const replyTargetById=async(log,id)=>{
   if(!await F.settleBottom(log,3,300))return{err:'could not reach the newest messages; nothing was changed'};

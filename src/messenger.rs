@@ -1275,6 +1275,15 @@ pub async fn chatmembers(d: &Daemon, args: &[String], out: &Out) -> Res<()> {
     r
 }
 
+/// The reaction names `msgreact` accepts. "none" removes the viewer's
+/// own reaction instead of setting one.
+fn reaction_known(reaction: &str) -> bool {
+    matches!(
+        reaction,
+        "like" | "love" | "care" | "haha" | "wow" | "sad" | "angry" | "none"
+    )
+}
+
 /// React to one message in a chat (the newest, or the newest containing
 /// --match text). Mirrors unsend's shape: resolve, open, one JS step that
 /// finds the message's toolbar and picks the emoji, verify by re-reading
@@ -1286,14 +1295,11 @@ pub async fn msgreact(d: &Daemon, args: &[String], out: &Out) -> Res<()> {
         Some((s, rest)) if rest.len() == 1 => (s.as_str(), rest[0].as_str()),
         _ => {
             return Err(
-                "usage: msgreact <chat> <like|love|care|haha|wow|sad|angry> [--match text] [--nth n]".into(),
+                "usage: msgreact <chat> <like|love|care|haha|wow|sad|angry|none> [--match text] [--nth n]".into(),
             );
         }
     };
-    if !matches!(
-        reaction,
-        "like" | "love" | "care" | "haha" | "wow" | "sad" | "angry"
-    ) {
+    if !reaction_known(reaction) {
         return Err(format!("unknown reaction: {reaction}"));
     }
     let b = d.browser(out).await?;
@@ -1315,22 +1321,23 @@ pub async fn msgreact(d: &Daemon, args: &[String], out: &Out) -> Res<()> {
     let r = async {
         open_thread(&b, &t, &target.path).await?;
         let m = a.opt("match").unwrap_or("");
-        let info = b
-            .eval(
-                &t,
-                &format!(
-                    "window.__fb.msgReact({}, {}, {})",
-                    json!(m),
-                    json!(reaction),
-                    nth
-                ),
+        let call = if reaction == "none" {
+            format!("window.__fb.msgReactRemove({}, {})", json!(m), nth)
+        } else {
+            format!(
+                "window.__fb.msgReact({}, {}, {})",
+                json!(m),
+                json!(reaction),
+                nth
             )
-            .await?;
+        };
+        let info = b.eval(&t, &call).await?;
         let text = match &info {
             Value::String(e) => return Err(e.clone()),
             v => v["text"].as_str().unwrap_or("").to_string(),
         };
-        out.line(format!("reacted\t{}", one_line(&text)));
+        let verb = if reaction == "none" { "removed" } else { "reacted" };
+        out.line(format!("{verb}\t{}", one_line(&text)));
         Ok(true)
     }
     .await;
@@ -1345,6 +1352,15 @@ pub async fn msgreact(d: &Daemon, args: &[String], out: &Out) -> Res<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn msgreact_accepts_the_seven_reactions_and_none_for_remove() {
+        for r in ["like", "love", "care", "haha", "wow", "sad", "angry", "none"] {
+            assert!(reaction_known(r), "{r} must be accepted");
+        }
+        assert!(!reaction_known("bogus"));
+        assert!(!reaction_known(""));
+    }
 
     #[test]
     fn attachments_are_validated_before_any_browser_work() {

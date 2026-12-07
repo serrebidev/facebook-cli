@@ -28,7 +28,7 @@ MESSENGER
   archive <chat> [--dry]             move a chat from the inbox to the archived view
   chatmembers <chat> [-n 200]        members of a group chat: name, ref, role (admin)
   deletechat <chat> [--dry]          delete a chat permanently from the inbox list
-  msgreact <chat> <like|love|care|haha|wow|sad|angry> [--match text] [--nth n]   react to the newest message (or the nth newest containing text)
+  msgreact <chat> <like|love|care|haha|wow|sad|angry|none> [--match text] [--nth n]   react to the newest message (or the nth newest containing text); none removes your reaction
   reply <chat> <text> (--message-id ID | --match text [--nth n]) [--file path]...   quote a message by ID (see read --ids) or by matching text, then send like `send`
   unlock [-]                         once: restore end-to-end encrypted chats; PIN read from $FB_PIN or stdin
 ACT
