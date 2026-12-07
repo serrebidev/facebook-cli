@@ -266,6 +266,16 @@ pub fn trunc(s: &str, n: usize) -> String {
     }
 }
 
+/// The trailing marker for a plain chat list whose scan stopped before the
+/// end of the list: like `read --all`'s `# more`, a `#`-line after the rows
+/// says the rows shown are not the whole list. Only a plain list is marked
+/// (a filtered or searched view's incompleteness is the M1 path's to
+/// surface), and only when fewer rows than asked for could be shown — a
+/// full page is ordinary pagination, not a truncation (Messenger M2).
+fn chat_list_marker(plain: bool, complete: bool, shown: usize, n: usize) -> Option<&'static str> {
+    (plain && !complete && shown < n).then_some("# more")
+}
+
 pub async fn chats(d: &Daemon, args: &[String], out: &Out) -> Res<()> {
     let a = crate::ops::parse(args, &[], &["unread", "archived", "active"])?;
     let n = a.n.unwrap_or(20);
@@ -279,7 +289,7 @@ pub async fn chats(d: &Daemon, args: &[String], out: &Out) -> Res<()> {
         n.max(30)
     };
     // archived chats are not in the inbox cache: always a fresh scan of the archived view
-    let (list, _complete) = if a.flag("archived") {
+    let (list, complete) = if a.flag("archived") {
         fetch_archived_chats(&b, want).await?
     } else {
         let (list, complete, _age) = chat_list(d, &b, want, Duration::ZERO).await?;
@@ -311,6 +321,12 @@ pub async fn chats(d: &Daemon, args: &[String], out: &Out) -> Res<()> {
             trunc(&one_line(&c.preview), 80),
             one_line(&c.presence)
         ));
+    }
+    // A scan cut short by its time budget otherwise looks exactly like a
+    // complete short list: mark it so the caller can say so (Messenger M2).
+    let plain = !only_unread && !only_active && q.is_none();
+    if let Some(marker) = chat_list_marker(plain, complete, shown, n) {
+        out.line(marker);
     }
     Ok(())
 }
@@ -1333,6 +1349,21 @@ mod tests {
         assert_eq!(mime_of("data.xyz"), "application/octet-stream");
         assert_eq!(mime_of("noext"), "application/octet-stream");
         assert_eq!(CHUNK % 4, 0);
+    }
+
+    #[test]
+    fn a_cut_plain_chat_scan_is_marked_more() {
+        // Messenger M2: a plain scan that stopped before the end of the
+        // list and could show fewer rows than asked for is marked, so the
+        // caller never mistakes a budget cut for the whole list.
+        assert_eq!(chat_list_marker(true, false, 7, 10), Some("# more"));
+        assert_eq!(chat_list_marker(true, false, 0, 10), Some("# more"));
+        // a complete scan, however short the list, is the whole list
+        assert_eq!(chat_list_marker(true, true, 7, 10), None);
+        // a full page from an unfinished scan is ordinary pagination
+        assert_eq!(chat_list_marker(true, false, 10, 10), None);
+        // filtered/searched views surface incompleteness on the M1 path
+        assert_eq!(chat_list_marker(false, false, 7, 10), None);
     }
 
     #[test]
