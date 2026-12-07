@@ -11,6 +11,12 @@
     shows after the last press. Labels are Facebook's own text, so any language works. */
  const LAYER='[role=menu],[role=dialog],[role=listbox]';
  const CLICK='[role=menuitem],[role=menuitemradio],[role=menuitemcheckbox],[role=button],[role=radio],[role=checkbox],[role=option],[role=switch],[role=link],a[href],button,input[type=radio],input[type=checkbox]';
+ /* Facebook's own words for removing a post from Saved, in each language BlindFB
+    keeps labels for (the post-menu walk needs no words because the user picks;
+    a one-press command has to recognise the item, and its detail line — "Remove
+    from your saved items" under "Unsave" — counts too). Nothing else in that
+    menu (collections, copy link) matches, so nothing else is ever pressed. */
+ const UNSAVE=/^(?:unsave(?: post)?|remove from (?:your )?saved(?: items)?|ne plus enregistrer|retirer des éléments enregistrés|bỏ lưu(?: bài viết)?|huỷ lưu|удалить из сохран[её]нного|отменить сохранение|eemalda salvestatutest|odebrat z uložených|odstrániť z uložených|odobrať z uložených)/i;
  const actionsOf=root=>{const all=[...root.querySelectorAll('[aria-haspopup=menu][role=button]')].filter(b=>window.__fb.visible(b)&&!b.closest('blockquote'));return all.find(b=>/^Actions for this post/i.test(b.getAttribute('aria-label')||''))||all[0]};
  const lines=e=>(e.innerText||'').split('\n').map(clean).filter(Boolean);
  const optionsOf=l=>{
@@ -307,7 +313,39 @@
    const k=key(root),moved=want&&!samePost(location.href,want);
    return walk(root,path,false,me,()=>root.isConnected&&key(root)===k&&(!moved||samePost(timeLink(root)?.getAttribute('href')||'',want)));
   },
-  async expand(){
+  /* unsave one post: the caller has navigated to facebook.com/saved. The post's
+    card is found by its own link, never by its text, its menu opened, and only
+    the Unsave item pressed. Done only when the card leaves the saved list. */
+ async unsave(url){
+  const {visible,press,sleep}=window.__fb;
+  const me=begin();
+  const want=canon(url);
+  const find=()=>postCards().find(u=>[...u.querySelectorAll('a[href]')].some(a=>{const h=a.getAttribute('href')||'';return POST.test(h)&&!/comment_id/.test(h)&&samePost(h,want)}));
+  let card=find();
+  for(let i=0;i<30&&!card;i++){
+   if(me.stopped)return STOPPED;
+   scrollBy(0,innerHeight*0.8);await sleep(500);
+   card=find();
+  }
+  if(!card)return {err:'that post is not in your saved posts (it may already have been removed); nothing was pressed'};
+  const button=actionsOf(card);
+  if(!button)return {err:'this saved post has no menu; nothing was pressed'};
+  const base=new Set([...document.querySelectorAll(LAYER)].filter(visible));
+  const top=()=>[...document.querySelectorAll(LAYER)].filter(l=>visible(l)&&!base.has(l)).pop();
+  press(button,{valid:()=>card.isConnected&&find()===card});
+  const layer=await waitFor(()=>top(),6000,100);
+  if(me.stopped)return STOPPED;
+  if(!layer)return {err:'Facebook did not open the saved post menu; nothing was pressed'};
+  const options=optionsOf(layer);
+  const pick=options.find(o=>UNSAVE.test(o.label)||UNSAVE.test(o.detail));
+  if(!pick)return {err:'Facebook’s menu for this post has no Unsave item BlindFB recognises (it shows: '+options.map(o=>o.label).join(', ')+'); nothing was pressed'};
+  press(pick.e,{valid:()=>layer.isConnected});
+  const gone=await waitFor(()=>!card.isConnected||!find(),6000,150);
+  const notes=[...document.querySelectorAll('[role=alert],[role=status]')].filter(visible).map(e=>clean(e.innerText)).filter(Boolean);
+  if(gone||!top())return {done:true,notes};
+  return {err:'Unsave was pressed but the post is still in your saved posts'};
+ },
+ async expand(){
    const pending=[];
    /* Nested messages can expose the same toggle. A second press can undo the first. */
    const pressed=new Set();

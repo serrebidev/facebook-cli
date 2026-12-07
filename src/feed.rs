@@ -644,6 +644,56 @@ pub async fn post_menu(d: &Daemon, args: &[String], out: &Out) -> Res<()> {
     Ok(())
 }
 
+/// `fb unsave <post>`: remove a post from the user's saved posts. The Saved
+/// page is where Facebook keeps the list, so the command works there: the
+/// page script finds the post's own card, opens its menu and presses only
+/// the Unsave item, then proves the card left the list. Output is Facebook's
+/// own confirmation notes, if any, then a plain `unsaved` line.
+pub async fn unsave(d: &Daemon, args: &[String], out: &Out) -> Res<()> {
+    let a = crate::ops::parse(args, &[], &[])?;
+    let spec = a.pos.first().ok_or("usage: unsave <post>")?;
+    let url = crate::ops::resolve_post_strict(d, spec).await?;
+    let b = d.browser(out).await?;
+    let gen0 = b.generation.load(std::sync::atomic::Ordering::SeqCst);
+    // a press changes the account's saved list: hold it like other mutations
+    let _account = d.account.read().await;
+    if b.generation.load(std::sync::atomic::Ordering::SeqCst) != gen0 {
+        return Err(
+            "the account changed while this command waited; nothing was done, try again".into(),
+        );
+    }
+    let t = b.acquire().await?;
+    let r = async {
+        b.goto(&t, "https://www.facebook.com/saved").await?;
+        wait_main(&b, &t).await?;
+        let call = format!("window.__fbFeed.unsave({})", Value::from(url.as_str()));
+        let r = tokio::select! {
+            r = bounded(90, b.eval(&t, &call)) => r,
+            _ = client_gone(out) => Err(CANCELLED.into()),
+        };
+        // a cancelled or timed-out run may still be walking in the page: stop it there
+        if r.is_err() {
+            let _ = bounded(10, b.eval(&t, "window.__fbFeed.stop()")).await;
+        }
+        r
+    }
+    .await;
+    close_layers(&b, &t).await;
+    b.release(t).await;
+    let r = r?;
+    if let Some(e) = r["err"].as_str() {
+        return Err(e.to_string());
+    }
+    if r["done"] != Value::Bool(true) {
+        return Err("Facebook did not confirm the unsave; the post may still be saved".into());
+    }
+    for note in r["notes"].as_array().into_iter().flatten() {
+        out.line(one_line(note.as_str().unwrap_or("")));
+    }
+    out.line("Removed from your saved posts.");
+    Ok(())
+}
+
 #[cfg(test)]
 mod tests {
     use super::{author_ref_prefix, reaction_prefix, Post};

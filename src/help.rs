@@ -36,6 +36,7 @@ ACT
     [--image-alt text]...   one per --img in image order; an empty value skips a photo
   comment <post> <text>
   react <post> [like|love|care|haha|wow|sad|angry|none]
+  unsave <post>                      remove a post from your saved posts (its Saved page menu's Unsave item)
   delete <post>                      your own posts only
   friend-add <who>                   send a friend request (reports existing friends / pending requests)
   group-join <group>                 join a group (reports joined / requested; membership questions come back as questions<TAB>n then q<TAB>text lines)

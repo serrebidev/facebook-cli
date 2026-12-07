@@ -2124,3 +2124,66 @@ console.log('js removed-newest ok');
   assert(out.lines.some(l => l.startsWith('name\tMichal Suchy')), 'profile name line missing: ' + JSON.stringify(out.lines));
   console.log('js profile no-tablist ok');
 })().catch(e => { console.error(e); process.exit(1); });
+
+// Unsave (BlindFB missing function): __fbFeed.unsave finds the saved post's
+// card by its own link, opens the card's menu and presses only the Unsave
+// item — never a neighbouring item, and nothing when the menu has no Unsave
+// item or the post is not in the saved list at all.
+(async () => {
+  const vm = require('vm');
+  const run = async (items, target = 'https://www.facebook.com/ann/posts/123') => {
+    let menuOpen = false, cards = [];
+    const pressed = [];
+    const mkItem = (text) => ({ innerText: text, checked: undefined, isConnected: true,
+      getAttribute: () => null, contains: () => false,
+      onPress() { pressed.push(text.split('\n')[0]); } });
+    const itemEls = items.map(mkItem);
+    const layer = { isConnected: true, querySelectorAll: () => itemEls };
+    const link = { getAttribute: n => n === 'href' ? '/ann/posts/123' : null };
+    const menuBtn = { isConnected: true, closest: () => null, getAttribute: n => n === 'aria-label' ? 'More actions' : null,
+      onPress() { menuOpen = true; } };
+    const card = { isConnected: true, innerText: 'Ann Example\nA saved post',
+      querySelectorAll: sel => sel === 'a[href]' ? [link] : sel.includes('aria-haspopup') ? [menuBtn] : [],
+      contains: e => e === link || e === menuBtn };
+    cards = [card];
+    // Pressing the Unsave item removes the card, the way Facebook drops it
+    // from the saved list; pressing anything else leaves it in place.
+    for (const el of itemEls) {
+      const first = el.innerText.split('\n')[0];
+      const orig = el.onPress;
+      el.onPress = () => { orig(); if (/^(Unsave|Ne plus enregistrer)/.test(first)) { menuOpen = false; card.isConnected = false; cards = []; } };
+    }
+    const canon = h => { try { const u = new URL(h, 'https://www.facebook.com/');
+      const KEEP = ['fbid', 'story_fbid', 'id', 'v', 'set'];
+      for (const p of [...u.searchParams.keys()]) if (!KEEP.includes(p)) u.searchParams.delete(p);
+      return u.pathname + u.search; } catch (e) { return ''; } };
+    const G = { TIME: /$^/, SPON: /$^/, profileName: () => '', vtext: () => [], num: () => '0',
+      postCards: () => cards, postText: () => '', canon, clean: s => String(s || '').replace(/\s+/g, ' ').trim(),
+      visible: () => true, pageLoading: () => false, profilePath: () => null,
+      press: el => { el.onPress && el.onPress(); },
+      sleep: async () => {},
+      waitFor: async f => { for (let i = 0; i < 60; i++) { const v = await f(); if (v) return v; } return null; } };
+    const ctx = vm.createContext({ window: { __fb: G }, URL,
+      location: { href: 'https://www.facebook.com/saved', pathname: '/saved' },
+      document: { querySelectorAll: sel => sel.includes('[role=menu]') ? (menuOpen ? [layer] : []) : [],
+        createTreeWalker: () => ({ nextNode: () => null }) },
+      scrollBy: () => {}, scrollTo: () => {}, innerHeight: 800, scrollY: 0,
+      NodeFilter: { SHOW_TEXT: 4 }, getComputedStyle: () => ({ position: 'static' }) });
+    vm.runInContext(fs.readFileSync(path.join(__dirname, '../js/feed.js'), 'utf8'), ctx);
+    const result = await ctx.window.__fbFeed.unsave(target);
+    return { result, pressed, menuBtn };
+  };
+  const en = await run(['Unsave\nRemove from your saved items', 'Add to collection', 'Copy link']);
+  assert.strictEqual(en.result.done, true, 'English Unsave completes: ' + JSON.stringify(en.result));
+  assert.deepStrictEqual(en.pressed, ['Unsave'], 'only the Unsave item is pressed');
+  const fr = await run(['Ne plus enregistrer\nRetirer des éléments enregistrés', 'Copier le lien']);
+  assert.strictEqual(fr.result.done, true, 'French Unsave completes: ' + JSON.stringify(fr.result));
+  assert.deepStrictEqual(fr.pressed, ['Ne plus enregistrer'], 'the French Unsave item is pressed');
+  const none = await run(['Add to collection', 'Copy link']);
+  assert.match(none.result.err || '', /no Unsave item/, 'a menu without Unsave fails plainly');
+  assert.deepStrictEqual(none.pressed, [], 'nothing is pressed when there is no Unsave item');
+  const absent = await run(['Unsave'], 'https://www.facebook.com/bob/posts/999');
+  assert.match(absent.result.err || '', /not in your saved posts/, 'a post that is not saved fails plainly');
+  assert.deepStrictEqual(absent.pressed, [], 'nothing is pressed for a post that is not saved');
+  console.log('js unsave ok');
+})().catch(e => { console.error(e); process.exit(1); });
