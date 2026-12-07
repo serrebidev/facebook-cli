@@ -321,6 +321,63 @@
    // Expand the whole batch together; never cache a card while its text is still collapsed.
    if(pending.length)await waitFor(()=>pending.every(msg=>!more(msg).length),1500,30);
   },
+  /* facebook.com/saved is not a feed: no story cards ([aria-posinset],
+     profile_name, story_message) ever render there, so step() found
+     nothing and `fb saved` silently returned empty even with saved items
+     present (live 2026-12-07: one saved post, postCards()===0). Each saved
+     item is instead a card in [role=main] whose thumbnail, title and
+     "Saved from X's post" links all point at the item, plus metadata
+     lines like "Post \u2022 Saved to <collection>" (All view) or
+     "Post \u2022 1 Photo \u2022 <author>" (collection view). */
+  savedItems(){
+   const main=document.querySelector('[role=main]');
+   if(!main)return [];
+   const itemKey=a=>{
+    const raw=a.getAttribute('href');if(!raw)return '';
+    let u;try{u=new URL(a.href)}catch(e){return ''}
+    if(u.pathname.startsWith('/saved'))return '';
+    const fb=/(^|\.)facebook\.com$/i.test(u.hostname);
+    if(!fb)return /^https?:$/.test(u.protocol)?u.href.split('#')[0]:'';
+    if(profilePath(a.href)&&!POST.test(a.href))return '';
+    if(!POST.test(a.href)&&!/\/watch|\/reel\/|\/videos\/|\/photo|\/marketplace\/item|\/groups\/[^/]+\/posts\//.test(u.pathname+u.search))return '';
+    return canon(a.href);
+   };
+   const byUrl=new Map();
+   for(const a of main.querySelectorAll('a[href]')){
+    const key=itemKey(a);if(!key)continue;
+    /* the "Saved from X's post" link points at the item too, and for a
+       short post its text is longer than the post's own: it names the
+       author, it is never the item text */
+    const raw=clean(a.innerText);
+    const text=/['\u2019]s (post|photo|video|reel|live video|event)$/i.test(raw)?'':raw;
+    const found=byUrl.get(key);
+    if(!found||text.length>found.text.length)byUrl.set(key,{key,a,text});
+   }
+   const out=[];
+   for(const {key,a,text} of byUrl.values()){
+    /* the item card: climb from the title link until the ancestor holds
+       the card's buttons, never into an ancestor holding another item */
+    let card=a;
+    for(let e=a.parentElement;e&&e!==main;e=e.parentElement){
+     if([...e.querySelectorAll('a[href]')].some(x=>{const k=itemKey(x);return k&&k!==key}))break;
+     card=e;
+     if(e.querySelector('[role=button],button'))break;
+    }
+    const lines=(card.innerText||'').split('\n').map(clean).filter(Boolean);
+    const meta=lines.find(l=>l.includes('\u2022'))||'';
+    const parts=meta.split('\u2022').map(s=>s.trim()).filter(Boolean);
+    let author='';
+    const from=lines.map(l=>/^Saved from (.+?)['\u2019]s /.exec(l)).find(Boolean);
+    if(from)author=from[1];
+    else if(parts.length>=3)author=parts[parts.length-1];
+    else{
+     const own=[...card.querySelectorAll('a[href]')].map(x=>clean(x.innerText)).find(t=>/['\u2019]s (post|photo|video|reel)$/.test(t));
+     if(own)author=own.replace(/['\u2019]s (post|photo|video|reel)$/,'');
+    }
+    out.push({url:key,author,kind:parts[0]||'',text:text||lines.filter(l=>l!==meta&&!/^Saved from /.test(l)&&!/^(Add to Collection|Only you can see)/.test(l)).join(' ')});
+   }
+   return out;
+  },
   scroll(){window.scrollBy(0,innerHeight*0.7)},
   /* is the window pinned to the end of everything the page has rendered?
      `loading` says a fetch is still in flight: the height has not moved

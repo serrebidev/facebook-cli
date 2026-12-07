@@ -248,13 +248,80 @@ pub async fn posts(d: &Daemon, args: &[String], out: &Out) -> Res<()> {
     collect_url(d, &b, &format!("https://www.facebook.com{p}"), &a, out).await
 }
 
-/// The saved posts on facebook.com/saved: the same story cards the feed
-/// reads, with the same row shape as `posts` (ref, author, time, counts,
-/// text), so everything that works on a post works on these rows.
+/// The saved items on facebook.com/saved, with the same row shape as
+/// `posts` (ref, author, time, counts, text), so everything that works on
+/// a post works on these rows. The saved page renders no feed story
+/// cards, so the old `collect` over it silently returned empty even when
+/// saved items existed; `savedItems()` in feed.js reads its item cards.
 pub async fn saved(d: &Daemon, args: &[String], out: &Out) -> Res<()> {
     let a = crate::ops::parse(args, &[], &["full", "urls", "reaction-state"])?;
     let b = d.browser(out).await?;
-    collect_url(d, &b, "https://www.facebook.com/saved", &a, out).await
+    let kind = format!("saved:{}:{}", a.flag("urls"), a.flag("full"));
+    let t = b.acquire_kind(&kind).await?;
+    let r = collect_saved(d, &b, &t, &a, out).await;
+    b.release_as(t, if r.is_ok() { &kind } else { "" }).await;
+    r
+}
+
+async fn collect_saved(d: &Daemon, b: &Browser, t: &Tab, args: &Args, out: &Out) -> Res<()> {
+    let n = args.n.unwrap_or(10);
+    let urls = args.flag("urls");
+    b.goto(t, "https://www.facebook.com/saved").await?;
+    wait_main(b, t).await?;
+    let t0 = Instant::now();
+    let mut seen = std::collections::HashSet::new();
+    let mut emitted = 0usize;
+    let mut last = Instant::now();
+    let mut end_h: Option<i64> = None;
+    let mut end_since: Option<Instant> = None;
+    while emitted < n && last.elapsed() < Duration::from_secs(12) && t0.elapsed() < Duration::from_secs(90) {
+        let raw = b.eval(t, "window.__fbFeed.savedItems()").await?;
+        let mut fresh = 0usize;
+        for item in raw.as_array().cloned().unwrap_or_default() {
+            if emitted >= n {
+                break;
+            }
+            let url = item["url"].as_str().unwrap_or("").to_string();
+            if url.is_empty() || !seen.insert(url.clone()) {
+                continue;
+            }
+            fresh += 1;
+            emitted += 1;
+            let kind = item["kind"].as_str().unwrap_or("");
+            let text = item["text"].as_str().unwrap_or("");
+            let text = if kind.is_empty() || kind == "Post" || text.starts_with(kind) {
+                text.to_string()
+            } else {
+                format!("{kind}: {text}")
+            };
+            out.line(&format_post(d, &Post {
+                author: item["author"].as_str().unwrap_or("").to_string(),
+                stats: "0/0/0".to_string(),
+                text,
+                url,
+                ..Default::default()
+            }, urls, false));
+        }
+        if fresh > 0 {
+            last = Instant::now();
+            end_h = None;
+            end_since = None;
+        } else if let Ok(end) = b.eval(t, "window.__fbFeed.atEnd()").await {
+            let h = end["h"].as_i64().unwrap_or(-1);
+            let loading = end["loading"] == Value::Bool(true);
+            if !loading && end["bottom"] == Value::Bool(true) && end_h == Some(h) {
+                if end_since.is_some_and(|s| s.elapsed() > Duration::from_millis(2500)) {
+                    break;
+                }
+            } else {
+                end_h = Some(h);
+                end_since = Some(Instant::now());
+            }
+        }
+        b.eval(t, "window.__fbFeed.scroll()").await?;
+        tokio::time::sleep(Duration::from_millis(150)).await;
+    }
+    Ok(())
 }
 
 /// Home feed read-ahead: a background tab keeps scrolling so `fb feed` can answer from memory.
