@@ -1,6 +1,6 @@
 (()=>{
  const F=window.__fb;
- const {sleep,clean,vtext,waitFor,dismissRestore}=F;
+ const {sleep,clean,vtext,vtextEls,waitFor,dismissRestore}=F;
  const parseArticle=(a,log)=>{
   const labels=[...a.querySelectorAll('[aria-label]')].map(e=>e.getAttribute('aria-label'));
   const {t,sender,text}=F.parseLabel(labels);
@@ -225,6 +225,10 @@
     const a=row.querySelector('a[href*="/t/"]');if(!a)continue;
     const href=a.getAttribute('href');if(seen.has(href))continue;
     const ch=vtext(row);
+    // The element carrying each chunk, when vtextEls is available and
+    // agrees with vtext chunk for chunk; null when it cannot be trusted.
+    let chunkEls=null;
+    try{const ve=typeof vtextEls==='function'?vtextEls(row):null;if(Array.isArray(ve)&&ve.length===ch.length&&ve.every((c,i)=>c&&c.text===ch[i]))chunkEls=ve;}catch(_){}
     const dot=ch.lastIndexOf('·');
     const time=dot>=0?ch[dot+1]||'':'';
     // presence text ("Active now", "Active 5m ago") renders as its own chunk
@@ -245,8 +249,16 @@
     // the presence chunk is the chat's current status: kept as its own field
     // so callers can show it and filter on it, never folded into the name
     const pres=ch.find(c=>PRES.test(c))||'';
-    const body=ch.slice(0,dot>=0?dot:ch.length).filter(c=>!PRES.test(c));
-    const bold=+getComputedStyle(row.querySelector('span')||row).fontWeight>=600;
+    const bodyObjs=(chunkEls||ch.map(t=>({text:t,el:null}))).slice(0,dot>=0?dot:ch.length).filter(c=>!PRES.test(c.text));
+    const body=bodyObjs.map(c=>c.text);
+    // Unread is bold on the name/preview text itself (Messenger finding
+    // M3): the row's first <span> is not guaranteed to carry that text —
+    // avatar badges, presence and time spans live in rows too, and
+    // guessing from one gave false "(unread)" labels and missed unread
+    // chats. The old row-level first-span check stays only as the
+    // fallback for rows where no name/preview chunk element can be tested.
+    const testable=bodyObjs.filter(c=>c.el);
+    const bold=testable.length?testable.some(c=>+getComputedStyle(c.el).fontWeight>=600):+getComputedStyle(row.querySelector('span')||row).fontWeight>=600;
     seen.set(href,{href,name:body[0]||'',preview:body.slice(1).join(' '),time,unread:bold,presence:pres,group:/\/t\/\d+\/?$/.test(href)&&!!a.getAttribute('aria-label')&&/:/.test(a.getAttribute('aria-label'))});
    }
    // genuine exhaustion, checked BEFORE consulting `n`: a cap must never get mislabelled as the real end

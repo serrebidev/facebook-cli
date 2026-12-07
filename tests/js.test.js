@@ -759,6 +759,35 @@ console.log('js removed-newest ok');
   const inner = await run(mkInner(26), 400);
   assert.strictEqual(inner.chats.length, 26, 'the scroll container inside the grid is scrolled');
   assert.strictEqual(inner.complete, true);
+  // Messenger finding M3: unread is the weight of the span carrying the
+  // name/preview text, NOT the row's first <span> — avatar badges,
+  // presence and time spans live in rows too. Both rows below read the
+  // opposite way under the old first-span guess.
+  const runUnread = async (firstFw, nameFw, previewFw) => {
+    const badge = { _fw: firstFw }, nameEl = { _fw: nameFw }, previewEl = { _fw: previewFw }, plainEl = { _fw: 400 };
+    const texts = ['Alice', 'hello there', '·', '1h'];
+    const els = [{ text: 'Alice', el: nameEl }, { text: 'hello there', el: previewEl }, { text: '·', el: plainEl }, { text: '1h', el: plainEl }];
+    const row = { text: texts, els,
+      querySelector: q => (q.includes('a[') ? { getAttribute: k => (k === 'href' ? '/t/6000/' : null) } : q === 'span' ? badge : null) };
+    const g = { parentElement: null, scrollHeight: 300, clientHeight: 500, scrollTop: 0,
+      querySelector: () => true, querySelectorAll: () => [row] };
+    const F2 = { ...F, vtext: r => r.text, vtextEls: r => r.els };
+    global.window = { __fb: F2 };
+    global.document = { body: {}, documentElement: {}, querySelectorAll: () => [], querySelector: () => g };
+    global.getComputedStyle = e => ({ overflowY: 'visible', fontWeight: String(e && e._fw != null ? e._fw : 400) });
+    new Function(fs.readFileSync(path.join(__dirname, '../js/msg.js'), 'utf8')).call(global.window);
+    return F2.chats(10);
+  };
+  const badgePlain = await runUnread(400, 700, 400);
+  assert.strictEqual(badgePlain.chats.length, 1);
+  assert.strictEqual(badgePlain.chats[0].unread, true, 'a non-bold first span (badge) must not hide a bold name span: the chat is unread');
+  const badgeBold = await runUnread(700, 400, 400);
+  assert.strictEqual(badgeBold.chats.length, 1);
+  assert.strictEqual(badgeBold.chats[0].unread, false, 'a bold first span (badge) must not mark a chat unread when name/preview are not bold');
+  const previewBold = await runUnread(400, 400, 700);
+  assert.strictEqual(previewBold.chats[0].unread, true, 'a bold preview span alone marks the chat unread');
+  global.getComputedStyle = () => ({ overflowY: 'auto', fontWeight: '400' });
+  console.log('js chats unread span ok');
   console.log('js chats ok');
 })().then(async () => {
   // pageLoading: Facebook's three in-flight markers, and only those

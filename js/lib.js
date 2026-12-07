@@ -2,7 +2,8 @@
  if(window.__fb)return;
  const sleep=ms=>new Promise(r=>setTimeout(r,ms));
  const clean=s=>(s||'').replace(/[͏​-‏⁠﻿]/g,'').replace(/(?:Accounts with a verified badge have been authenticated and can be Meta Verified subscribers or notable persons or brands|Les comptes avec un badge Vérifié ont été authentifiés\. Il peut s[’']agir d[’']abonnés Meta Verified ou de personnes ou de marques notables)\.?/gi,'Verified').replace(/[ \t \u202f]+/g,' ').replace(/ *\n */g,'\n').trim();
- const vtext=root=>{const w=document.createTreeWalker(root,NodeFilter.SHOW_TEXT);const o=[];let n;while(n=w.nextNode()){const t=n.nodeValue;if(!t||!t.trim()||t.includes('͏'))continue;const p=n.parentElement;if(!p||p.closest('blockquote'))continue;const c=t.replace(/(?:Accounts with a verified badge have been authenticated and can be Meta Verified subscribers or notable persons or brands|Les comptes avec un badge Vérifié ont été authentifiés\. Il peut s[’']agir d[’']abonnés Meta Verified ou de personnes ou de marques notables)\.?/gi,'Verified').replace(/[​-‏⁠﻿]/g,'').replace(/ /g,' ').trim();if(c)o.push(c);}return o;};
+ const vtextEls=root=>{const w=document.createTreeWalker(root,NodeFilter.SHOW_TEXT);const o=[];let n;while(n=w.nextNode()){const t=n.nodeValue;if(!t||!t.trim()||t.includes('͏'))continue;const p=n.parentElement;if(!p||p.closest('blockquote'))continue;const c=t.replace(/(?:Accounts with a verified badge have been authenticated and can be Meta Verified subscribers or notable persons or brands|Les comptes avec un badge Vérifié ont été authentifiés\. Il peut s[’']agir d[’']abonnés Meta Verified ou de personnes ou de marques notables)\.?/gi,'Verified').replace(/[​-‏⁠﻿]/g,'').replace(/ /g,' ').trim();if(c)o.push({text:c,el:p});}return o;};
+ const vtext=root=>vtextEls(root).map(c=>c.text);
  const waitFor=async(f,ms=10000,step=60)=>{const t=Date.now();for(;;){let v;try{v=await f()}catch(e){}if(v)return v;if(Date.now()-t>ms)return null;await sleep(step);}};
  const visible=e=>e.isConnected&&e.getClientRects().length&&getComputedStyle(e).visibility==='visible';
  // Is anything in `root` (default: the whole page) still fetching?
@@ -178,5 +179,5 @@
  /* a header's profile_name text without its own buttons: a group post's holds
     "Name · Follow" (FB innerText lines), which read as a second author */
  const profileName=el=>{const b=new Set([...(el.querySelectorAll?.('[role=button]')||[])].map(x=>clean(x.innerText)));return clean((el.innerText||'').split('\n').filter(l=>!b.has(clean(l))&&!/^[\s·]*$/.test(l)).join(' '))};
- window.__fb={profileName,parseLabel,mergeChunks,press,sleep,clean,vtext,waitFor,visible,enabled,pageLoading,dismissRestore,postCards,postText,canon,groupPath,profilePath,commentLinks,TIME,SPON,ACT,trunc,scrollerOf,num};
+ window.__fb={profileName,parseLabel,mergeChunks,press,sleep,clean,vtext,vtextEls,waitFor,visible,enabled,pageLoading,dismissRestore,postCards,postText,canon,groupPath,profilePath,commentLinks,TIME,SPON,ACT,trunc,scrollerOf,num};
 })();
