@@ -9,6 +9,7 @@ READ
   posts [who] [-n 10] [--continue]    same, for a profile / page / group; --continue reuses the scan, -n is cumulative
   post-menu <post> [--press <label>]...   a post's actions menu, pressing each label in turn (submenus, dialogs such as Report): from, title, text, option<TAB>label<TAB>detail<TAB>on, done, note lines
   saved [-n 10] [--full] [--urls]     your saved posts, same rows as feed
+  unsave <post>                      take a post out of your saved items
   view <post> [-n 10]                by, stats, text, then c<TAB>author<TAB>time<TAB>text per comment
   profile [who]                      key<TAB>value lines
   friends [who] [-n 30]              name, ref, mutual friends

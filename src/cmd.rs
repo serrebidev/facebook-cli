@@ -173,6 +173,7 @@ async fn run_inner(d: &Daemon, argv: &[String], _cwd: &str, out: &Out) -> Res<()
         "posts" => crate::feed::posts(d, &argv[1..], out).await,
         "post-menu" => crate::feed::post_menu(d, &argv[1..], out).await,
         "saved" => crate::feed::saved(d, &argv[1..], out).await,
+        "unsave" => crate::feed::unsave(d, &argv[1..], out).await,
         _ => Err(format!("unknown command '{cmd}' (try `fb help`)")),
     }
 }
