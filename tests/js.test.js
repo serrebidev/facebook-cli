@@ -759,6 +759,37 @@ console.log('js removed-newest ok');
   const inner = await run(mkInner(26), 400);
   assert.strictEqual(inner.chats.length, 26, 'the scroll container inside the grid is scrolled');
   assert.strictEqual(inner.complete, true);
+  // Messenger M1: an unread chat ranked below the first 100 scanned rows
+  // was silently missed by `chats --unread` (the scan stopped at 100 rows
+  // and the filter ran afterwards). A filtered scan must keep going past
+  // non-matching rows until it has enough matches.
+  const runArgs = async (g, args, bold) => {
+    const F2 = { ...F, vtext: r => r.text };
+    global.window = { __fb: F2 };
+    global.document = { body: {}, documentElement: {}, querySelectorAll: () => [], querySelector: () => g };
+    global.getComputedStyle = el => ({ overflowY: 'auto', fontWeight: el && bold && bold.has(el.row) ? '700' : '400' });
+    new Function(fs.readFileSync(path.join(__dirname, '../js/msg.js'), 'utf8')).call(global.window);
+    return F2.chats(...args);
+  };
+  const mkUnread = (total, unreadAt) => {
+    const g = mk(total, false);
+    const rows = g.querySelectorAll;
+    g.querySelectorAll = () => rows().map((r, i) => ({ ...r, querySelector: q => (q === 'span' ? { row: i } : r.querySelector(q)) }));
+    return g;
+  };
+  const bold120 = new Set([120]);
+  const oldWay = await runArgs(mkUnread(150, 120), [100], bold120);
+  assert.strictEqual(oldWay.chats.length, 100);
+  assert.strictEqual(oldWay.chats.filter(c => c.unread).length, 0, 'the old 100-row scan never reaches the unread chat at 120');
+  const deep = await runArgs(mkUnread(150, 120), [5000, false, 'unread', 1], bold120);
+  const found = deep.chats.filter(c => c.unread);
+  assert.strictEqual(found.length, 1, 'the filtered scan finds the unread chat below row 100');
+  assert.strictEqual(found[0].name, 'Chat 120');
+  assert.ok(deep.chats.length >= 121 && deep.chats.length < 150, 'the filtered scan stops once it has enough matches, it does not rescan the whole list');
+  assert.strictEqual(deep.complete, false, 'an early-stopped scan does not claim completeness');
+  // --active gets the same treatment: stop after enough statused rows
+  const act = await runArgs(mkPres(), [5000, false, 'active', 2], null);
+  assert.deepStrictEqual(act.chats.map(c => c.name), ['Bea', 'Cal', 'Dee'], 'the active scan stops after the 2nd active chat');
   console.log('js chats ok');
 })().then(async () => {
   // pageLoading: Facebook's three in-flight markers, and only those

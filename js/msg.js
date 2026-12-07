@@ -172,7 +172,12 @@
   }
   return {err:'no Archived chats entry found in the inbox settings menu'+(menuSeen.length?'; menu: '+JSON.stringify(menuSeen):' (no settings button found)')};
  };
- F.chats=async(n,archived)=>{
+ // filter/need (optional): 'unread' or 'active' — keep scanning past
+ // non-matching rows until `need` matching rows are collected, the list
+ // ends, or n rows were scanned (n is then a scanned-row ceiling, not a
+ // match count). Without them the old scan stopped at n rows total, so a
+ // filtered view silently missed matches ranked below the first n chats.
+ F.chats=async(n,archived,filter,need)=>{
   await dismissRestore();
   // An archived scan must read the archived view's own grid: with both
   // grids mounted, the first grid in the document can be the inbox, and
@@ -199,6 +204,8 @@
   if(sc){sc.scrollTop=0;await sleep(400);}
   const atBottom=()=>!sc||sc.scrollTop+sc.clientHeight>=sc.scrollHeight-2;
   const seen=new Map();
+  const matchOf=c=>filter==='unread'?!!c.unread:filter==='active'?!!c.presence:false;
+  let matched=0;
   let stallSince=0,prevSeen=-1,prevTop=-1,complete=false,bottomSeen=-1,bottomH=-1,bottomSince=0;
   const t0=Date.now();
   // time-budgeted, not iteration-budgeted: a large account must actually be scanned, not truncated early.
@@ -234,8 +241,12 @@
     const pres=ch.find(c=>PRES.test(c))||'';
     const body=ch.slice(0,dot>=0?dot:ch.length).filter(c=>!PRES.test(c));
     const bold=+getComputedStyle(row.querySelector('span')||row).fontWeight>=600;
-    seen.set(href,{href,name:body[0]||'',preview:body.slice(1).join(' '),time,unread:bold,presence:pres,group:/\/t\/\d+\/?$/.test(href)&&!!a.getAttribute('aria-label')&&/:/.test(a.getAttribute('aria-label'))});
+    const chat={href,name:body[0]||'',preview:body.slice(1).join(' '),time,unread:bold,presence:pres,group:/\/t\/\d+\/?$/.test(href)&&!!a.getAttribute('aria-label')&&/:/.test(a.getAttribute('aria-label'))};
+    seen.set(href,chat);
+    if(matchOf(chat))matched++;
    }
+   // enough matches for the caller: stop here; completeness stays unproven (false)
+   if(filter&&need&&matched>=need)break;
    // genuine exhaustion, checked BEFORE consulting `n`: a cap must never get mislabelled as the real end
    if(atBottom()){
     // Bottom of what is mounted so far is not the end of the list: lazy

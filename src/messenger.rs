@@ -47,13 +47,27 @@ fn flags(c: &Chat) -> String {
 /// `complete`: the scan actually reached the end of the chat list (not just a time budget or a
 /// stall that gave up partway). Only then may "fewer rows than asked for" be read as "that is everything".
 /// Scan the chat list grid on the tab's current page (inbox or archived view alike).
-async fn scan_open_list(b: &Browser, t: &Tab, n: usize, archived: bool) -> Res<(Vec<Chat>, bool)> {
-    let v = b
-        .eval(
-            t,
-            &format!("window.__fb.chats({n},{archived}).then(JSON.stringify)"),
+/// `filter`/`need`: for a filtered scan ("unread"/"active"), the page scan keeps going past
+/// non-matching rows until `need` matches are collected, the list ends, or `n` rows were
+/// scanned — `n` is then a scanned-row ceiling, not a match count. Empty filter = plain scan.
+async fn scan_open_list(
+    b: &Browser,
+    t: &Tab,
+    n: usize,
+    archived: bool,
+    filter: &str,
+    need: usize,
+) -> Res<(Vec<Chat>, bool)> {
+    let call = if filter.is_empty() {
+        format!("window.__fb.chats({n},{archived}).then(JSON.stringify)")
+    } else {
+        format!(
+            "window.__fb.chats({n},{archived},{},{}).then(JSON.stringify)",
+            json!(filter),
+            need
         )
-        .await?;
+    };
+    let v = b.eval(t, &call).await?;
     let v: Value = serde_json::from_str(v.as_str().unwrap_or("{}")).map_err(|e| e.to_string())?;
     if let Some(e) = v["err"].as_str() {
         return Err(e.to_string());
@@ -77,13 +91,18 @@ async fn scan_open_list(b: &Browser, t: &Tab, n: usize, archived: bool) -> Res<(
     Ok((list, v["complete"] == Value::Bool(true)))
 }
 
-async fn fetch_chats(b: &std::sync::Arc<Browser>, n: usize) -> Res<(Vec<Chat>, bool)> {
+async fn fetch_chats(
+    b: &std::sync::Arc<Browser>,
+    n: usize,
+    filter: &str,
+    need: usize,
+) -> Res<(Vec<Chat>, bool)> {
     let t = b.acquire_kind("messages").await?;
     let r = async {
         if t.kind != "messages" {
             b.goto(&t, "https://www.facebook.com/messages/t/").await?;
         }
-        scan_open_list(b, &t, n, false).await
+        scan_open_list(b, &t, n, false, filter, need).await
     }
     .await;
     b.release_as(t, if r.is_ok() { "messages" } else { "" })
@@ -96,7 +115,12 @@ async fn fetch_chats(b: &std::sync::Arc<Browser>, n: usize) -> Res<(Vec<Chat>, b
 /// isn't available" page), so the view is opened from the inbox through its
 /// settings menu; arrival is proven by the pane itself (see F.openArchived),
 /// never by the URL, which does not change.
-async fn fetch_archived_chats(b: &std::sync::Arc<Browser>, n: usize) -> Res<(Vec<Chat>, bool)> {
+async fn fetch_archived_chats(
+    b: &std::sync::Arc<Browser>,
+    n: usize,
+    filter: &str,
+    need: usize,
+) -> Res<(Vec<Chat>, bool)> {
     let t = b.acquire_kind("messages").await?;
     let r = async {
         b.goto(&t, "https://www.facebook.com/messages/").await?;
@@ -108,7 +132,7 @@ async fn fetch_archived_chats(b: &std::sync::Arc<Browser>, n: usize) -> Res<(Vec
         if let Some(e) = v["err"].as_str() {
             return Err(e.to_string());
         }
-        let r = scan_open_list(b, &t, n, true).await;
+        let r = scan_open_list(b, &t, n, true, filter, need).await;
         // The pane can fall back to the inbox mid-scan (its rows are then the
         // inbox's, under an archived label the caller trusts). Only trust the
         // rows while the pane still proves itself archived (BlindFB #27).
@@ -215,6 +239,8 @@ async fn chat_list(
     b: &std::sync::Arc<Browser>,
     n: usize,
     max_age: Duration,
+    filter: &str,
+    need: usize,
 ) -> Res<(Vec<Chat>, bool, Duration)> {
     let requested = Instant::now();
     let uid = crate::ops::uid(d, b).await?;
@@ -237,14 +263,16 @@ async fn chat_list(
         return Ok((c.list.clone(), c.complete, c.at.elapsed()));
     }
     let generation = b.generation.load(std::sync::atomic::Ordering::SeqCst);
-    let (list, complete) = fetch_chats(b, n).await?;
+    let (list, complete) = fetch_chats(b, n, filter, need).await?;
     if b.generation.load(std::sync::atomic::Ordering::SeqCst) != generation {
         return Err("the account changed while chats were being read; try again".into());
     }
+    // an incomplete scan only covers the rows it actually returned (a filtered
+    // scan stops early once it has enough matches): never claim the requested depth
     let cache = ChatCache {
         uid,
         at: Instant::now(),
-        n,
+        n: if complete { n } else { list.len() },
         complete,
         list: list.clone(),
     };
@@ -266,6 +294,33 @@ pub fn trunc(s: &str, n: usize) -> String {
     }
 }
 
+/// Page-scan filter for a single-flag filtered `chats` view; with both flags
+/// the scan cannot stop early on one of them, so it runs unfiltered to the
+/// ceiling and both filters apply in Rust.
+fn chat_scan_filter(only_unread: bool, only_active: bool) -> &'static str {
+    if only_unread && !only_active {
+        "unread"
+    } else if only_active && !only_unread {
+        "active"
+    } else {
+        ""
+    }
+}
+
+/// How deep `chats` scans: a filtered/searched view scans to the resolve
+/// ceiling (matches can sit anywhere in the list); a plain view only needs
+/// a page of rows. The old filtered depth was `n.max(100)`, which silently
+/// dropped every match ranked below the first 100 chats (Messenger M1).
+fn chat_scan_want(deep: bool, n: usize) -> usize {
+    if deep { RESOLVE_DEPTH } else { n.max(30) }
+}
+
+/// A deep view that found fewer rows than asked for may still be missing
+/// some — unless the scan proved it reached the end of the list.
+fn may_be_incomplete(deep: bool, complete: bool, shown: usize, n: usize) -> bool {
+    deep && !complete && shown < n
+}
+
 pub async fn chats(d: &Daemon, args: &[String], out: &Out) -> Res<()> {
     let a = crate::ops::parse(args, &[], &["unread", "archived", "active"])?;
     let n = a.n.unwrap_or(20);
@@ -273,18 +328,24 @@ pub async fn chats(d: &Daemon, args: &[String], out: &Out) -> Res<()> {
     let only_active = a.flag("active");
     let q = (!a.pos.is_empty()).then(|| a.pos.join(" ").to_lowercase());
     let b = d.browser(out).await?;
-    let want = if q.is_some() || only_unread || only_active {
-        n.max(100)
-    } else {
-        n.max(30)
-    };
+    // A filtered or searched view can match chats anywhere in the list, so it
+    // scans deep (the page scan's own time budget and RESOLVE_DEPTH bound it)
+    // instead of filtering the first 100 rows and silently dropping the rest.
+    // A single-flag filter also stops the page scan early, once enough
+    // matches are collected; with both flags (or a search) the scan runs to
+    // the ceiling and the filtering happens here.
+    let deep = q.is_some() || only_unread || only_active;
+    let filter = chat_scan_filter(only_unread, only_active);
+    let want = chat_scan_want(deep, n);
     // archived chats are not in the inbox cache: always a fresh scan of the archived view
-    let (list, _complete) = if a.flag("archived") {
-        fetch_archived_chats(&b, want).await?
+    let (list, complete) = if a.flag("archived") {
+        fetch_archived_chats(&b, want, filter, n).await?
     } else {
-        let (list, complete, _age) = chat_list(d, &b, want, Duration::ZERO).await?;
+        let (list, complete, _age) =
+            chat_list(d, &b, want, Duration::ZERO, filter, n).await?;
         (list, complete)
     };
+    let scanned = list.len();
     let mut shown = 0;
     for c in list {
         if only_unread && !c.unread {
@@ -310,6 +371,14 @@ pub async fn chats(d: &Daemon, args: &[String], out: &Out) -> Res<()> {
             one_line(&c.name),
             trunc(&one_line(&c.preview), 80),
             one_line(&c.presence)
+        ));
+    }
+    // Fewer matches than asked for is only trustworthy when the scan reached
+    // the end of the list; otherwise say so instead of presenting a partial
+    // list as the whole one (Messenger M1).
+    if may_be_incomplete(deep, complete, shown, n) {
+        out.err(format!(
+            "note: scanned {scanned} chats without reaching the end of the chat list; this list may be incomplete\n"
         ));
     }
     Ok(())
@@ -443,7 +512,7 @@ pub async fn resolve(d: &Daemon, b: &std::sync::Arc<Browser>, spec: &str) -> Res
         ))
     };
     // the deep list: an exact name may sit below a partial match ("Alice Work" vs "Alice")
-    let (list1, complete1, age1) = chat_list(d, b, RESOLVE_DEPTH, RESOLVE_TTL).await?;
+    let (list1, complete1, age1) = chat_list(d, b, RESOLVE_DEPTH, RESOLVE_TTL, "", 0).await?;
     let trustworthy1 = complete1;
     let mut found = find(&list1, trustworthy1);
     // A rescan only helps when the first look was incomplete or its data is
@@ -453,7 +522,8 @@ pub async fn resolve(d: &Daemon, b: &std::sync::Arc<Browser>, spec: &str) -> Res
     // the caller's timeout.
     let stale = !complete1 || age1 > Duration::from_secs(30);
     if stale && (matches!(&found, Some((hits, _)) if hits.is_empty()) || found.is_none()) {
-        let (list2, complete2, _age2) = chat_list(d, b, RESOLVE_DEPTH, Duration::ZERO).await?;
+        let (list2, complete2, _age2) =
+            chat_list(d, b, RESOLVE_DEPTH, Duration::ZERO, "", 0).await?;
         let trustworthy2 = complete2;
         found = find(&list2, trustworthy2);
     }
@@ -1333,6 +1403,29 @@ mod tests {
         assert_eq!(mime_of("data.xyz"), "application/octet-stream");
         assert_eq!(mime_of("noext"), "application/octet-stream");
         assert_eq!(CHUNK % 4, 0);
+    }
+
+    #[test]
+    #[test]
+    fn filtered_chats_scan_past_the_old_100_row_ceiling() {
+        // Messenger M1: --unread/--active (and search) scan to the resolve
+        // ceiling, not n.max(100); a plain view keeps its shallow page scan.
+        assert_eq!(chat_scan_want(true, 10), RESOLVE_DEPTH);
+        assert!(chat_scan_want(true, 10) > 100);
+        assert_eq!(chat_scan_want(false, 10), 30);
+        assert_eq!(chat_scan_want(false, 50), 50);
+        // a single flag lets the page scan stop early on that filter; both
+        // flags together scan unfiltered and filter in Rust
+        assert_eq!(chat_scan_filter(true, false), "unread");
+        assert_eq!(chat_scan_filter(false, true), "active");
+        assert_eq!(chat_scan_filter(true, true), "");
+        assert_eq!(chat_scan_filter(false, false), "");
+        // incompleteness is surfaced only for a deep view whose scan did
+        // not reach the end and which found fewer rows than asked for
+        assert!(may_be_incomplete(true, false, 3, 10));
+        assert!(!may_be_incomplete(true, true, 3, 10));
+        assert!(!may_be_incomplete(true, false, 10, 10));
+        assert!(!may_be_incomplete(false, false, 3, 10));
     }
 
     #[test]
