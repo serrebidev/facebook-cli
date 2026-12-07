@@ -866,6 +866,54 @@ console.log('js removed-newest ok');
     console.log('js read slower history ok');
   }
 
+  // BlindFB M5: a full-history read whose history keeps growing must not
+  // scroll until the backend command ceiling kills the eval and loses
+  // everything gathered. At its deadline F.read hands back the partial
+  // history with complete=false (callers render `# more` / "Loading
+  // stopped…"). The mock grows by 20 messages on every scroll to the top,
+  // forever, so only the deadline can stop the read.
+  {
+    let mounted = 27;
+    const newest = 100000;
+    let top = 0;
+    const article = i => ({
+      getAttribute: () => null,
+      closest: () => article._self || null,
+      getBoundingClientRect: () => ({ right: 100, left: 0, width: 100, height: 10 }),
+      querySelector: s => (s.includes('data-message-id') ? { getAttribute: () => 'm' + i } : s.includes('aria-label') ? {} : null),
+      querySelectorAll: s => (s.includes('aria-label') ? [{ getAttribute: () => 'At 4:05 PM, Alice: msg ' + i }] : []),
+    });
+    const mkArticle = i => { const a = article(i); a.closest = () => a; return a; };
+    const log = {
+      parentElement: null,
+      clientHeight: 500,
+      get scrollHeight() { return mounted * 100; },
+      get scrollTop() { return top; },
+      set scrollTop(v) {
+        top = Math.max(0, Math.min(v, this.scrollHeight - 500));
+        if (top === 0) mounted += 20; // the next chunk always lands, endlessly
+      },
+      querySelectorAll: s => {
+        if (s.includes('progressbar') || s.includes('aria-busy') || s.includes('loading-state')) return [];
+        return Array.from({ length: mounted }, (_, k) => mkArticle(newest - mounted + k));
+      },
+    };
+    // 12s: the settle pass over ever-recreated mock rows takes ~6s of it,
+    // the rest is several growth rounds at 250ms each.
+    const F3 = { ...F, readDeadlineMs: 12000 };
+    global.window = { __fb: F3 };
+    global.document = { body: {}, documentElement: {}, querySelectorAll: () => [], querySelector: s => (s === '[role=log]' ? log : null) };
+    global.getComputedStyle = () => ({ overflowY: 'auto', visibility: 'visible' });
+    new Function(fs.readFileSync(path.join(__dirname, '../js/msg.js'), 'utf8')).call(global.window);
+    const t0 = Date.now();
+    const out = await F3.read(1000000);
+    const elapsed = Date.now() - t0;
+    assert.strictEqual(out.complete, false, 'an endless history read stops incomplete, not complete');
+    assert.ok(out.msgs.length > 27, 'partial history gathered before the deadline is returned, got ' + out.msgs.length);
+    assert.ok(elapsed < 30000, 'the deadline stopped the read instead of all 600 rounds (' + elapsed + 'ms)');
+    console.log('js read deadline partial ok');
+  }
+
   // BlindFB #33: Czech Messenger names the delete item "Odstranit chat",
   // which the delete matcher missed (it only knew "Smazat") — deleteChat
   // reported "delete is not offered" while listing that very item.

@@ -62,6 +62,7 @@
   return out;
  };
  F.read=async n=>{
+  const started=Date.now();
   const log=document.querySelector('[role=log]');
   if(!log)return {msgs:[]};
   const sc=scroller(log);
@@ -76,11 +77,23 @@
   // a full-history read (--all passes a huge n) needs far more scroll rounds
   // than a page; the round cap scales with what was asked for
   const maxRounds=n>500?600:60;
+  // BlindFB M5: a full-history read whose history keeps growing would
+  // otherwise scroll for all 600 rounds and run into the backend command
+  // ceiling (150s in src/cmd.rs), which kills the eval and loses every
+  // message gathered. Stop at a deadline instead and hand back the
+  // partial history with `complete` still false, so callers show what
+  // was gathered (`# more` / "Loading stopped…") instead of an error.
+  // The deadline counts from entry, so the settle/label waits above are
+  // inside the budget, and leaves the command time to open the thread
+  // beforehand and serialise the result afterwards. Tests shrink it via
+  // F.readDeadlineMs; nothing in production sets that.
+  const deadlineMs=n>500?(F.readDeadlineMs||90000):0;
   // scroll up until enough history is mounted; rows that get unmounted on the way stay in `acc`
   for(let i=0;i<maxRounds&&msgCount(acc)<n+3;i++){
    await dismissRestore();
    const have=msgCount(acc);
    if(have!==prev){prev=have;lastGrow=Date.now();}
+   if(deadlineMs&&Date.now()-started>=deadlineMs)break;
    // BlindFB #33: Messenger can take seconds to fetch the next history
    // chunk after the scroll reaches the top. Four unchanged rounds (~1s)
    // proved only the first mounted window (27 messages) and called it the
