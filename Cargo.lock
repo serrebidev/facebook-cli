@@ -93,7 +93,7 @@ dependencies = [
 
 [[package]]
 name = "fb"
-version = "0.1.5-blindfb.122"
+version = "0.1.5-blindfb.123"
 dependencies = [
  "base64",
  "futures-util",
