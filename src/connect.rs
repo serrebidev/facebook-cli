@@ -207,6 +207,19 @@ async fn dial(host: &str, port: u16, path: &str, windows: bool) -> Res<Arc<Cdp>>
     Cdp::connect(tokio::io::join(stdout, stdin), &url).await
 }
 
+/// Arguments for the non-visible (background) browser only. The background browser must not
+/// build a renderer accessibility tree: on Windows Chromium exposes its pages through UI
+/// Automation when a screen reader is present, headless or not, so background page rescans
+/// would be announced. Scraping is CDP DOM/Runtime based and does not need the tree. The
+/// visible sign-in window stays accessible for screen-reader users.
+fn background_args(show: bool) -> Vec<&'static str> {
+    if show {
+        Vec::new()
+    } else {
+        vec!["--headless=new", "--disable-renderer-accessibility"]
+    }
+}
+
 async fn launch(p: &Plan, show: bool) -> Res<()> {
     // a failed attach does not mean Chrome is gone: only a stale file of a stopped browser is removed
     // (launching into a live Chrome would not recreate it)
@@ -237,9 +250,7 @@ async fn launch(p: &Plan, show: bool) -> Res<()> {
         "--disable-blink-features=AutomationControlled".into(),
         "--window-size=1366,900".into(),
     ];
-    if !show {
-        args.push("--headless=new".into());
-    }
+    args.extend(background_args(show).into_iter().map(String::from));
     args.push("about:blank".into());
     spawn_process(&p.exe, &args, p.windows, !show).await
 }
@@ -608,5 +619,14 @@ mod tests {
         std::os::unix::fs::symlink("host-2147483000", d.join("SingletonLock")).unwrap();
         assert!(!c.running());
         let _ = std::fs::remove_dir_all(d);
+    }
+
+    #[test]
+    fn background_browser_disables_renderer_accessibility_but_visible_one_does_not() {
+        assert_eq!(
+            background_args(false),
+            vec!["--headless=new", "--disable-renderer-accessibility"]
+        );
+        assert!(background_args(true).is_empty());
     }
 }
