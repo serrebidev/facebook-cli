@@ -213,13 +213,10 @@ impl Browser {
     }
 
     async fn create_tab(self: &Arc<Self>) -> Res<Tab> {
+        let hidden = cfg!(windows) && !self.visible.load(std::sync::atomic::Ordering::SeqCst);
         let r = self
             .cdp
-            .call(
-                None,
-                "Target.createTarget",
-                json!({"url":"about:blank","newWindow":true}),
-            )
+            .call(None, "Target.createTarget", target_options(hidden))
             .await?;
         let target = r["targetId"].as_str().ok_or("no targetId")?.to_string();
         self.owned.lock().await.insert(target.clone());
@@ -246,6 +243,16 @@ impl Browser {
                 .await?;
             tab.session = r["sessionId"].as_str().ok_or("no sessionId")?.to_string();
             let s = Some(tab.session.as_str());
+            if hidden {
+                // A windowless target starts at 0 by 0, so virtualized lists would render no rows.
+                self.cdp
+                    .call(
+                        s,
+                        "Emulation.setDeviceMetricsOverride",
+                        json!({"width":1366,"height":900,"deviceScaleFactor":1,"mobile":false}),
+                    )
+                    .await?;
+            }
             let _ = tokio::join!(
                 self.cdp.call(s, "Page.enable", json!({})),
                 self.cdp.call(
@@ -504,4 +511,25 @@ impl Browser {
         self.mouse(t, "mousePressed", x, y, "left", 1).await?;
         self.mouse(t, "mouseReleased", x, y, "left", 1).await
     }
+}
+
+// Keep Windows screen readers on the user's window. Visible login still needs a real window.
+fn target_options(hidden: bool) -> Value {
+    if hidden {
+        json!({"url":"about:blank","hidden":true,"background":true})
+    } else {
+        json!({"url":"about:blank","newWindow":true})
+    }
+}
+
+#[test]
+fn hidden_pages_cannot_open_a_window_but_login_can() {
+    let page = target_options(true);
+    assert_eq!(page["hidden"], true);
+    assert_eq!(page["background"], true);
+    assert!(page.get("newWindow").is_none());
+    assert_eq!(
+        target_options(false),
+        json!({"url":"about:blank","newWindow":true})
+    );
 }
