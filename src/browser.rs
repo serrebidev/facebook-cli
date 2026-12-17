@@ -21,6 +21,7 @@ pub const INJECT: &str = concat!(
 
 pub struct Tab {
     pub target: String,
+    hidden: bool,
     pub session: String,
     home: std::sync::Weak<Browser>,
     armed: bool,
@@ -149,6 +150,8 @@ impl Browser {
 
     /// Like `acquire`, but prefers an idle tab last released as `kind`.
     pub async fn acquire_kind(self: &Arc<Self>, kind: &str) -> Res<Tab> {
+        let hidden = cfg!(windows)
+            && windowless_inbox(kind, self.visible.load(std::sync::atomic::Ordering::SeqCst));
         let permit = self
             .slots
             .clone()
@@ -159,7 +162,10 @@ impl Browser {
             let popped = {
                 let mut idle = self.idle.lock().await;
                 // a page holding live work is never reused until its hold ends
-                let free = |t: &Tab| t.live_until.is_none_or(|u| std::time::Instant::now() >= u);
+                let free = |t: &Tab| {
+                    t.hidden == hidden
+                        && t.live_until.is_none_or(|u| std::time::Instant::now() >= u)
+                };
                 match idle.iter().rposition(|t| t.kind == kind && free(t)) {
                     Some(i) => Some(idle.remove(i)),
                     None => idle.iter().rposition(free).map(|i| idle.remove(i)),
@@ -191,7 +197,7 @@ impl Browser {
             // dead page (renderer crash): close its target so it is not orphaned
             self.close(t).await;
         }
-        self.new_tab(Some(permit)).await
+        self.new_target(Some(permit), hidden).await
     }
 
     /// A fresh tab (optionally holding a `FB_TABS` slot). Creation runs in its own task, which also
@@ -201,10 +207,18 @@ impl Browser {
         self: &Arc<Self>,
         permit: Option<tokio::sync::OwnedSemaphorePermit>,
     ) -> Res<Tab> {
+        self.new_target(permit, false).await
+    }
+
+    async fn new_target(
+        self: &Arc<Self>,
+        permit: Option<tokio::sync::OwnedSemaphorePermit>,
+        hidden: bool,
+    ) -> Res<Tab> {
         let me = self.clone();
         tokio::spawn(async move {
             // no inner timeout: cancelling here could drop the createTarget reply and orphan the tab
-            let mut tab = me.create_tab().await?;
+            let mut tab = me.create_tab(hidden).await?;
             tab.permit = permit;
             Ok(tab)
         })
@@ -212,8 +226,7 @@ impl Browser {
         .map_err(|e| e.to_string())?
     }
 
-    async fn create_tab(self: &Arc<Self>) -> Res<Tab> {
-        let hidden = cfg!(windows) && !self.visible.load(std::sync::atomic::Ordering::SeqCst);
+    async fn create_tab(self: &Arc<Self>, hidden: bool) -> Res<Tab> {
         let r = self
             .cdp
             .call(None, "Target.createTarget", target_options(hidden))
@@ -223,6 +236,7 @@ impl Browser {
         // the guard exists before the next await, so cancellation closes the target
         let mut tab = Tab {
             target,
+            hidden,
             session: String::new(),
             home: Arc::downgrade(self),
             armed: true,
@@ -513,6 +527,12 @@ impl Browser {
     }
 }
 
+// Windowless targets delay trusted mouse events used to reveal post links. Never pool
+// them with interactive pages, even after a failed scan clears the tab kind.
+fn windowless_inbox(kind: &str, visible: bool) -> bool {
+    kind == "messages-list" && !visible
+}
+
 // Keep Windows screen readers on the user's window. Visible login still needs a real window.
 fn target_options(hidden: bool) -> Value {
     if hidden {
@@ -524,6 +544,11 @@ fn target_options(hidden: bool) -> Value {
 
 #[test]
 fn hidden_pages_cannot_open_a_window_but_login_can() {
+    assert!(windowless_inbox("messages-list", false));
+    assert!(!windowless_inbox("messages-list", true));
+    for kind in ["", "messages", "posts", "feed"] {
+        assert!(!windowless_inbox(kind, false));
+    }
     let page = target_options(true);
     assert_eq!(page["hidden"], true);
     assert_eq!(page["background"], true);

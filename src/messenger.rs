@@ -78,15 +78,16 @@ async fn scan_open_list(b: &Browser, t: &Tab, n: usize, archived: bool) -> Res<(
 }
 
 async fn fetch_chats(b: &std::sync::Arc<Browser>, n: usize) -> Res<(Vec<Chat>, bool)> {
-    let t = b.acquire_kind("messages").await?;
+    let kind = if cfg!(windows) { "messages-list" } else { "messages" };
+    let t = b.acquire_kind(kind).await?;
     let r = async {
-        if t.kind != "messages" {
+        if t.kind != kind {
             b.goto(&t, "https://www.facebook.com/messages/t/").await?;
         }
         scan_open_list(b, &t, n, false).await
     }
     .await;
-    b.release_as(t, if r.is_ok() { "messages" } else { "" })
+    b.release_as(t, if r.is_ok() { kind } else { "" })
         .await;
     r
 }
