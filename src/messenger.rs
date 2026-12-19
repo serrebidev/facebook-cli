@@ -508,12 +508,24 @@ async fn open_thread(b: &std::sync::Arc<Browser>, t: &Tab, path: &str) -> Res<()
     Ok(())
 }
 
+/// Facebook's own label for a message whose only content is a rich
+/// attachment (a shared link, story, post, reel or video). The page
+/// script extracts the card's own words into the row's `xma` field; that
+/// text, not the placeholder, is what the message says.
+fn rich_placeholder(text: &str) -> bool {
+    text.to_lowercase().contains("rich content attachment")
+}
+
 /// One output line of `read`: a date header or `time sender: text`.
 fn message_line(m: &Value, ids: bool) -> String {
     if let Some(dt) = m["d"].as_str() {
         return format!("# {dt}");
     }
     let mut text = m["text"].as_str().unwrap_or("").replace('\n', " ⏎ ");
+    let xma = m["xma"].as_str().unwrap_or("");
+    if !xma.is_empty() && (text.is_empty() || rich_placeholder(&text)) {
+        text = xma.to_string();
+    }
     let att = m["att"].as_str().unwrap_or("");
     if !att.is_empty() {
         text = format!("[{att}] {text}").trim_end().to_string();
@@ -1453,6 +1465,30 @@ mod tests {
         );
         assert_eq!(message_line(&json!({"d": "Today", "id": "m1"}), true), "# Today");
         assert_eq!(message_line(&json!({"att": "file"}), true), " ?: [file]");
+    }
+
+    #[test]
+    fn read_lines_say_what_a_rich_attachment_is() {
+        let line = |v: Value| message_line(&v, false);
+        // Facebook's placeholder label is replaced by the card's own words.
+        assert_eq!(
+            line(json!({"t": "9:12 PM", "from": "Karen",
+                "text": "One rich content attachment attached",
+                "xma": "Shared link: Big Buck Bunny. YouTube"})),
+            "9:12 PM Karen: Shared link: Big Buck Bunny. YouTube"
+        );
+        // So is an empty body.
+        assert_eq!(
+            line(json!({"t": "9:12 PM", "from": "Karen", "text": "",
+                "xma": "Shared story: Karen Smith. Story"})),
+            "9:12 PM Karen: Shared story: Karen Smith. Story"
+        );
+        // Real message text wins over the preview card of its own link.
+        assert_eq!(
+            line(json!({"t": "9:12 PM", "from": "Karen", "text": "watch this",
+                "xma": "Shared link: Big Buck Bunny. YouTube"})),
+            "9:12 PM Karen: watch this"
+        );
     }
 
     #[test]

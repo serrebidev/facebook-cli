@@ -1,6 +1,37 @@
 (()=>{
  const F=window.__fb;
  const {sleep,clean,vtext,waitFor,dismissRestore}=F;
+ // A rich content attachment (a shared link, story, post, reel or video)
+ // renders as one big link card, and Facebook's own label for the message
+ // is only "One rich content attachment attached": the card's own words
+ // are the message. Take the kind from the card's target and the title
+ // and subtitle from the card's text lines. '' when the message carries
+ // no such card.
+ const richAttachment=(a,text)=>{
+  for(const l of a.querySelectorAll('a[href]')){
+   const raw=l.getAttribute('href')||'';
+   if(!raw||raw.startsWith('#')||l.hasAttribute('download')||/messenger_media/.test(raw))continue;
+   let url;try{url=new URL(raw,location.href)}catch{continue}
+   if(url.hostname==='l.facebook.com'&&url.searchParams.get('u')){try{url=new URL(url.searchParams.get('u'))}catch{continue}}
+   const fb=/(^|\.)facebook\.com$/.test(url.hostname);
+   if(fb&&F.profilePath(url.href))continue;
+   const lines=[...new Set((l.innerText||'').split('\n').map(x=>clean(x)).filter(Boolean))].filter(x=>x!==text);
+   if(!lines.length)continue;
+   const path=url.pathname;
+   const kind=!fb?'link'
+    :/^\/stories\//.test(path)?'story'
+    :/^\/reel/.test(path)?'reel'
+    :/^\/watch|\/videos\//.test(path)?'video'
+    :/^\/photo/.test(path)||url.searchParams.has('fbid')?'photo'
+    :/^\/posts\/|\/permalink\/|story_fbid/.test(path)||url.searchParams.has('story_fbid')?'post'
+    :'link';
+   let out='Shared '+kind+': '+lines[0];
+   if(lines[1]&&lines[1]!==lines[0])out+='. '+lines[1];
+   else if(kind==='link'&&!fb)out+=' ('+url.hostname+')';
+   return out;
+  }
+  return '';
+ };
  const parseArticle=(a,log)=>{
   const labels=[...a.querySelectorAll('[aria-label]')].map(e=>e.getAttribute('aria-label'));
   const {t,sender,text}=F.parseLabel(labels);
@@ -16,7 +47,8 @@
   const re=[];
   for(const l of labels){const r=/^(\d+)[^;]*?(\S+);/.exec(l);if(r&&/emoji|cảm xúc|reaction|réaction/i.test(l))re.push(r[2]+(+r[1]>1?r[1]:''));}
   const idEl=a.matches('[data-message-id]')?a:[...a.querySelectorAll('[data-message-id]')].find(e=>e.closest('[role=article]')===a);
-  return {id:idEl?idEl.getAttribute('data-message-id'):'',t,from:mine===true?'me':sender,sender,mine,text,att:[...new Set(att)].join(','),re:re.join('')};
+  const xma=richAttachment(a,text);
+  return {id:idEl?idEl.getAttribute('data-message-id'):'',t,from:mine===true?'me':sender,sender,mine,text,att:[...new Set(att)].join(','),re:re.join(''),xma};
  };
  window.__fb.parseMessage=parseArticle;
  const scrolls=p=>p.scrollHeight>p.clientHeight+20&&/auto|scroll/.test(getComputedStyle(p).overflowY);

@@ -2182,3 +2182,46 @@ console.log('js removed-newest ok');
   assert.strictEqual(pick(row({})), null, 'nothing focusable');
   console.log('js message focus ok');
 })();
+
+// BlindFB #92: a rich content attachment (XMA) message must carry the
+// card's own words. Facebook's label for it is only "One rich content
+// attachment attached", which is all a screen reader got before.
+(() => {
+  // Save and restore the globals: async blocks earlier in this file are
+  // still in flight and read them when their timers land.
+  const savedWindow = global.window, savedDocument = global.document, savedLocation = global.location;
+  const F5 = { ...F };
+  global.window = { __fb: F5 };
+  global.location = { href: 'https://www.facebook.com/messages/t/1' };
+  global.document = { body: {}, documentElement: {}, querySelectorAll: () => [], querySelector: () => null };
+  new Function(fs.readFileSync(path.join(__dirname, '../js/msg.js'), 'utf8')).call(global.window);
+  const card = (href, innerText) => ({ getAttribute: k => (k === 'href' ? href : null), hasAttribute: () => false, innerText });
+  const article = (label, cards) => ({
+    getAttribute: k => (k === 'data-message-id' ? 'mxma' : null),
+    matches: s => s.includes('data-message-id'),
+    closest: () => null,
+    getBoundingClientRect: () => ({ right: 100, left: 0, width: 100, height: 10 }),
+    querySelector: s => (s.includes('data-message-id') ? { getAttribute: () => 'mxma' } : null),
+    querySelectorAll: s => {
+      if (s.includes('aria-label')) return [{ getAttribute: () => label }];
+      if (s === 'a[href]') return cards;
+      return [];
+    },
+  });
+  const rich = 'At 9:12 PM, Karen: One rich content attachment attached';
+  const link = F5.parseMessage(article(rich, [card('https://www.youtube.com/watch?v=abc123', 'Big Buck Bunny\nYouTube')]), null);
+  assert.strictEqual(link.text, 'One rich content attachment attached');
+  assert.strictEqual(link.xma, 'Shared link: Big Buck Bunny. YouTube');
+  const wrapped = F5.parseMessage(article(rich, [card('https://l.facebook.com/l.php?u=https%3A%2F%2Fexample.com%2Fpost&h=xyz', 'Example Story')]), null);
+  assert.strictEqual(wrapped.xma, 'Shared link: Example Story (example.com)', 'redirect wrapper unwraps to the real target');
+  const story = F5.parseMessage(article(rich, [card('https://www.facebook.com/stories/123456/7890/', 'Karen Smith\nStory')]), null);
+  assert.strictEqual(story.xma, 'Shared story: Karen Smith. Story');
+  const reel = F5.parseMessage(article(rich, [card('https://www.facebook.com/reel/987654/', 'Funny cat\nReels')]), null);
+  assert.strictEqual(reel.xma, 'Shared reel: Funny cat. Reels');
+  const plain = F5.parseMessage(article('At 9:13 PM, Karen: hello there', []), null);
+  assert.strictEqual(plain.xma, '', 'plain text message has no rich attachment');
+  const senderOnly = F5.parseMessage(article(rich, [card('https://www.facebook.com/karen.smith', 'Karen Smith')]), null);
+  assert.strictEqual(senderOnly.xma, '', 'the sender profile link is not a rich attachment');
+  global.window = savedWindow; global.document = savedDocument; global.location = savedLocation;
+  console.log('js rich attachment ok');
+})();
