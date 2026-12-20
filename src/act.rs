@@ -640,6 +640,18 @@ fn current_reaction(label: &str, picker: &[String]) -> Option<usize> {
                     .is_some_and(|after| after.is_empty() || after.starts_with(' '))
             })
         })
+        // Turkish names the reaction first and puts the removal verb last:
+        // "Beğen ifadesini <author> gönderisinden kaldır" (remove the Like
+        // expression from <author>'s post), so the name is at the start once
+        // the trailing verb is stripped.
+        .or_else(|| {
+            l.strip_suffix(" kaldır").and_then(|rest| {
+                longest(&|p| {
+                    rest.strip_prefix(p)
+                        .is_some_and(|after| after.is_empty() || after.starts_with(' '))
+                })
+            })
+        })
         .or_else(|| longest(&|p| l.ends_with(p)))
 }
 
@@ -1609,6 +1621,32 @@ mod tests {
         for idx in 0..picker.len() {
             assert!(!reaction_landed(neutral, &picker, idx), "{idx}");
         }
+    }
+
+    #[test]
+    fn turkish_reaction_labels() {
+        // The exact button label reported in BlindFB #94 (author redacted):
+        // the Like did land, but the removal verb comes last in Turkish, so
+        // neither the remove-prefix nor the suffix check recognized it.
+        let picker: Vec<String> = ["beğen", "muhteşem", "önemse", "haha", "inanılmaz", "üzgün", "kızgın"]
+            .iter()
+            .map(|s| s.to_string())
+            .collect();
+        let reported = "Beğen ifadesini Ayşe Yılmaz gönderisinden kaldır";
+        assert!(!reaction_neutral(reported, &picker));
+        assert_eq!(current_reaction(reported, &picker), Some(0));
+        assert!(reaction_landed(reported, &picker, 0));
+        assert!(!reaction_landed(reported, &picker, 1));
+        assert_eq!(
+            current_reaction("Muhteşem ifadesini Ayşe Yılmaz gönderisinden kaldır", &picker),
+            Some(1)
+        );
+        // An author whose name starts with a reaction word changes nothing:
+        // the reaction name is the first word(s), before "ifadesini".
+        assert_eq!(
+            current_reaction("Beğen ifadesini Muhteşem gönderisinden kaldır", &picker),
+            Some(0)
+        );
     }
 
     #[test]
