@@ -36,7 +36,32 @@ pub fn private_dir(p: &std::path::Path) {
     }
     #[cfg(not(unix))]
     {
+        #[cfg(windows)]
+        share_with_chrome(p);
         let _ = std::fs::create_dir_all(p);
+    }
+}
+
+/// A Microsoft Store copy's new AppData folders are visible to itself only, so Chrome would not
+/// find its profile or our files. A folder another program created is shared, so `cmd` makes it.
+#[cfg(windows)]
+fn share_with_chrome(dir: &std::path::Path) {
+    use std::os::windows::process::CommandExt;
+    #[link(name = "kernel32")]
+    unsafe extern "system" {
+        fn GetCurrentPackageFullName(length: *mut u32, name: *mut u16) -> i32;
+    }
+    const ERROR_INSUFFICIENT_BUFFER: i32 = 122;
+    const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+    let mut length = 0;
+    // SAFETY: a zero length with a null buffer only asks for the size of the package name.
+    let packaged = unsafe { GetCurrentPackageFullName(&raw mut length, std::ptr::null_mut()) }
+        == ERROR_INSUFFICIENT_BUFFER;
+    if packaged && !dir.exists() {
+        let _ = std::process::Command::new("cmd")
+            .raw_arg(format!("/d /c mkdir \"{}\"", dir.display()))
+            .creation_flags(CREATE_NO_WINDOW)
+            .status();
     }
 }
 
