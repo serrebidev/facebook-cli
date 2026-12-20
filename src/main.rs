@@ -1,4 +1,5 @@
 mod act;
+mod birthdays;
 mod browser;
 mod cdp;
 mod client;

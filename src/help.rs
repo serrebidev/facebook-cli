@@ -48,6 +48,8 @@ ACT
   group-videos <group> [-n 100]      a group's videos: title, video URL, uploader
   pokes [-n 100]                     who poked you and suggested pokes: name, profile URL, detail, action
   poke <who> [--dry]                 poke a person from the pokes page (poke back, or a suggested poke)
+  birthdays [-n 100]                 today's and upcoming birthdays: name, profile URL, when, action
+  birthday-wish <who> <message...> [--dry]   post a birthday wish from the birthdays page
   group-files <group> [-n 100]       a group's files: name, sharing-post URL, type/date/uploader
   group-events <group> [-n 100]      a group's events: title, event URL, date/creator
   group-about <group>                a group's About tab: section, blank, section text

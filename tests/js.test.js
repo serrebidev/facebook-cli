@@ -1161,6 +1161,69 @@ console.log('js removed-newest ok');
   console.log('js pokes ok');
   console.log('js category scrapers ok');
 
+  // birthdays: today's rows carry a wish box, upcoming rows do not;
+  // the section heading becomes the row's `when`, with the row's own
+  // date line appended. A wish is only proven sent once the box has
+  // cleared and the wish shows in the row.
+  const bdayBox = { innerText: '', focused: false, getAttribute: () => null, focus() { this.focused = true; } };
+  const mkBdayRow = (text, box) => ({
+    innerText: text,
+    parentElement: null,
+    querySelectorAll: sel => (sel.includes('a[href]') ? rowLinks.get(text) || [] : []),
+    querySelector: sel => (sel.includes('contenteditable') ? box || null : null),
+  });
+  const rowLinks = new Map();
+  const wishRow = mkBdayRow('Danielle Cools', bdayBox);
+  const wishLink = { tagName: 'A', href: 'https://www.facebook.com/danielle.foulds/', innerText: 'Danielle Cools', getAttribute: k => (k === 'href' ? 'https://www.facebook.com/danielle.foulds/' : null), parentElement: wishRow };
+  rowLinks.set('Danielle Cools', [wishLink]);
+  const upRow = mkBdayRow('Wendy Bracey\nDecember 27', null);
+  const upLink = { tagName: 'A', href: 'https://www.facebook.com/wendy.bracey/', innerText: 'Wendy Bracey', getAttribute: k => (k === 'href' ? 'https://www.facebook.com/wendy.bracey/' : null), parentElement: upRow };
+  rowLinks.set('Wendy Bracey\nDecember 27', [upLink]);
+  const todayHead = { tagName: 'H2', innerText: "Today's Birthdays", getAttribute: () => null };
+  const upHead = { tagName: 'H2', innerText: 'Upcoming Birthdays', getAttribute: () => null };
+  const bdayMain = {
+    querySelectorAll: sel => {
+      if (sel === '*') return [todayHead, wishLink, upHead, upLink];
+      if (sel.startsWith('h1')) return [todayHead, upHead];
+      if (sel.includes('a[href]')) return [wishLink, upLink];
+      return [];
+    },
+    querySelector: () => null,
+  };
+  const runBday = async fn => {
+    global.document = {
+      documentElement: { scrollHeight: 400 }, body: {},
+      querySelector: sel => (sel === '[role=main]' ? bdayMain : null),
+      querySelectorAll: sel => (sel.includes('a[href]') ? [wishLink, upLink] : []),
+    };
+    global.window = { __fb: F2, scrollY: 0, innerHeight: 500, scrollBy: () => {} };
+    global.innerHeight = 500;
+    return fn();
+  };
+  const bd = await runBday(() => F2.birthdays(10));
+  assert.deepStrictEqual(bd.rows, [
+    ['Danielle Cools', 'https://www.facebook.com/danielle.foulds', "Today's Birthdays", 'wish'],
+    ['Wendy Bracey', 'https://www.facebook.com/wendy.bracey', 'Upcoming Birthdays · December 27', ''],
+  ], 'birthdays rows: ' + JSON.stringify(bd.rows));
+  const bdPeek = await runBday(() => F2.birthdayPeek('https://www.facebook.com/danielle.foulds/'));
+  assert.deepStrictEqual(bdPeek, { name: 'Danielle Cools', when: "Today's Birthdays", wish: true }, 'birthday peek by path: ' + JSON.stringify(bdPeek));
+  const bdPeekUp = await runBday(() => F2.birthdayPeek('Wendy Bracey'));
+  assert.strictEqual(bdPeekUp.wish, false, 'upcoming rows have no wish box: ' + JSON.stringify(bdPeekUp));
+  const bdFocusUp = await runBday(() => F2.birthdayFocus('Wendy Bracey'));
+  assert.match(bdFocusUp.err, /no birthday composer for Wendy Bracey/, 'upcoming focus: ' + JSON.stringify(bdFocusUp));
+  const bdFocus = await runBday(() => F2.birthdayFocus('Danielle Cools'));
+  assert.deepStrictEqual(bdFocus, { name: 'Danielle Cools' }, 'birthday focus: ' + JSON.stringify(bdFocus));
+  assert.strictEqual(bdayBox.focused, true, 'the wish box took focus');
+  bdayBox.innerText = 'Happy birthday!';
+  const bdDraft = await runBday(() => F2.birthdayDraft('Danielle Cools'));
+  assert.deepStrictEqual(bdDraft, { text: 'Happy birthday!' }, 'birthday draft: ' + JSON.stringify(bdDraft));
+  assert.strictEqual(await runBday(() => F2.birthdaySent('Danielle Cools', 'Happy birthday!')), false, 'a draft in the box is not a send');
+  bdayBox.innerText = '';
+  wishRow.innerText = 'Danielle Cools\nHappy birthday!';
+  assert.strictEqual(await runBday(() => F2.birthdaySent('Danielle Cools', 'Happy birthday!')), true, 'cleared box + wish in the row is a send');
+  assert.strictEqual((await runBday(() => F2.birthdayPeek('Nobody Here'))).err, 'no birthday row for Nobody Here');
+  console.log('js birthdays ok');
+
   // searchFriends: the chip reports aria-pressed the moment it is tapped,
   // 1.2 s before the filtered results land. The read must wait for the
   // results themselves; F.search is stubbed to record whether the

@@ -517,6 +517,146 @@
   if(!changed)return {err:'the poke did not register for '+hit.name};
   return {poked:hit.name,via:hit.via};
  };
+ // the birthdays page (facebook.com/events/birthdays): a section per
+ // day, headed by its day ("Today's Birthdays", "Upcoming Birthdays",
+ // or a date). A person row links to the profile; today's rows also
+ // hold an inline wish composer (a contenteditable box) — the one
+ // place Facebook still lets a birthday wish land on a friend's
+ // timeline in a single step. Rows are [name, profile URL, when,
+ // action]; action is "wish" when the row has a composer, else "".
+ // `when` is the section heading plus the row's own extra line (an
+ // age or a date), as the page presents them. Nothing here keys on
+ // the composer's placeholder text: structure only, like the pokes
+ // page above.
+ F.bdayBox=block=>block?block.querySelector('[contenteditable="true"],[contenteditable=""],[contenteditable="plaintext-only"]'):null;
+ // the row a profile link belongs to: walk up from the link while the
+ // ancestor stays one person's row (short text, no second person's
+ // named link); the ancestor holding the wish box is the row.
+ F.bdayBlock=a=>{
+  const name=clean(a.innerText||'');
+  let el=a,best=null;
+  for(let up=0;el&&up<8;up++){
+   el=el.parentElement;if(!el)break;
+   const t=clean(el.innerText||'');
+   if(t.length>420)break;
+   const others=[...el.querySelectorAll('a[href]')].filter(x=>x!==a&&profilePath(x.getAttribute('href'))&&clean(x.innerText||''));
+   if(others.length)break;
+   if(F.bdayBox(el))return el;
+   if(t.length>name.length)best=el;
+  }
+  return best;
+ };
+ // one pass over main in document order, tracking the current section
+ // heading; every named profile link becomes an entry keyed by its
+ // profile path.
+ F.bdayEntries=()=>{
+  const m=document.querySelector('[role=main]')||document;
+  const heads=new Set([...m.querySelectorAll('h1,h2,h3,h4,[role=heading]')].filter(h=>{const t=clean(h.innerText||'');return t&&t.length<=70;}));
+  const byKey=new Map();
+  let section='';
+  for(const el of m.querySelectorAll('*')){
+   if(heads.has(el)){section=clean(el.innerText||'');continue;}
+   if(el.tagName!=='A')continue;
+   const p=profilePath(el.getAttribute('href'));if(!p)continue;
+   const name=clean(el.innerText||'');if(!name)continue;
+   if(byKey.has(p))continue;
+   const block=F.bdayBlock(el);
+   let extra='';
+   if(block){
+    extra=clean(block.innerText||'').replace(/\n+/g,' ');
+    if(name)extra=extra.replace(name,'');
+    if(section)extra=extra.replace(section,'');
+    const box=F.bdayBox(block);
+    if(box)extra=extra.replace(clean(box.innerText||''),'');
+    extra=extra.replace(/\s+/g,' ').trim();
+   }
+   byKey.set(p,{key:p,name,url:'https://www.facebook.com'+p,when:[section,extra].filter(Boolean).join(' · '),block,box:block?F.bdayBox(block):null});
+  }
+  return [...byKey.values()];
+ };
+ F.birthdays=async(n)=>{
+  const ok=await waitFor(()=>[...document.querySelectorAll('[role=main] a[href]')].some(a=>profilePath(a.getAttribute('href'))&&clean(a.innerText||'')),12000);
+  if(!ok)return {rows:[],note:'no birthdays'};
+  await sleep(600);
+  const rows=await gather(n,()=>F.bdayEntries().map(e=>({k:e.key,v:[e.name,e.url,trunc(e.when,120),e.box?'wish':'']})),Math.min(120000,Math.max(25000,n*120)));
+  if(!rows.length)return {rows:[],note:'no birthdays'};
+  return {rows:rows.map(r=>r.v)};
+ };
+ // find one birthday row for a person: by profile key when the spec
+ // is a URL or path, else by exact name. Returns the entry or {err}.
+ F.bdayFind=who=>{
+  const w=String(who||'').trim();if(!w)return {err:'no person given'};
+  const specKey=F.pokeKey(w);
+  const entries=F.bdayEntries();
+  let m=specKey?entries.filter(e=>e.key===specKey):[];
+  if(!m.length)m=entries.filter(e=>e.name.toLowerCase()===w.toLowerCase());
+  if(!m.length)return {err:'no birthday row for '+w};
+  if(m.length>1)return {err:'several birthday rows match '+w};
+  return m[0];
+ };
+ // bdayFind with the page given time to work: rows below the fold
+ // only mount as the page scrolls (same search as pokeSearch).
+ F.bdaySearch=async(who)=>{
+  await waitFor(()=>[...document.querySelectorAll('[role=main] a[href]')].some(a=>profilePath(a.getAttribute('href'))),12000);
+  let hit=F.bdayFind(who);
+  if(!hit.err)return hit;
+  let lastH=0,still=0;
+  for(let i=0;i<40;i++){
+   window.scrollBy(0,Math.max(600,innerHeight||600));
+   await sleep(500);
+   hit=F.bdayFind(who);
+   if(!hit.err)return hit;
+   const h=(document.documentElement&&document.documentElement.scrollHeight)||0;
+   if(h===lastH){if(++still>=3)break;}else{still=0;lastH=h;}
+  }
+  return hit;
+ };
+ // serializable view of bdaySearch for --dry: who would be wished
+ F.birthdayPeek=async(who)=>{const h=await F.bdaySearch(who);return h.err?{err:h.err}:{name:h.name,when:h.when,wish:!!h.box};};
+ // focus the person's wish box so the caller can type into it
+ F.birthdayFocus=async(who)=>{
+  const h=await F.bdaySearch(who);
+  if(h.err)return {err:h.err};
+  if(!h.box)return {err:'no birthday composer for '+h.name+': only rows with a wish box can be answered from this page'};
+  h.box.focus();
+  // snapshot the row so birthdaySent can also prove the send by the
+  // row changing, for layouts that do not keep the wish in the row
+  (window.__fbBdayBefore=window.__fbBdayBefore||{})[h.key]=h.block?clean(h.block.innerText||''):'';
+  return {name:h.name};
+ };
+ // the draft currently sitting in the person's wish box
+ F.birthdayDraft=async(who)=>{
+  const h=await F.bdaySearch(who);
+  if(h.err)return {err:h.err};
+  if(!h.box)return {err:'the wish box for '+h.name+' is gone'};
+  return {text:clean(h.box.innerText||'')};
+ };
+ // the wish box posts on Enter; some layouts grow a Post button once
+ // the box has text. Click it when Enter alone did not send.
+ F.birthdayPostBtn=async(who)=>{
+  const h=await F.bdaySearch(who);
+  if(h.err||!h.block)return false;
+  const btn=[...h.block.querySelectorAll('button,[role=button]')].find(b=>/^(post|send)$/i.test(clean(b.innerText||''))||/^(post|send)$/i.test(clean(b.getAttribute?b.getAttribute('aria-label')||'':'')));
+  if(!btn)return false;
+  btn.click();
+  return true;
+ };
+ // sent when the box cleared (or went away) and the row moved on:
+ // the wish itself shows in the row, or the row's text changed from
+ // the snapshot birthdayFocus took. A draft still sitting in the
+ // box is not a send.
+ F.birthdaySent=async(who,msg)=>{
+  const h=F.bdayFind(who);
+  if(h.err)return false;
+  const want=clean(String(msg||'').split('\n')[0]);
+  if(!want)return false;
+  const draft=h.box?clean(h.box.innerText||''):'';
+  if(draft)return false;
+  const blockText=h.block?clean(h.block.innerText||''):'';
+  if(blockText.includes(want))return true;
+  const before=(window.__fbBdayBefore||{})[h.key];
+  return before!==undefined&&blockText!==before;
+ };
  F.notifs=async(n)=>{
   const ok=await waitFor(()=>document.querySelector('[role=main] [role=list] [role=listitem] a[href]')||document.querySelector('[role=list] [role=listitem] a[href]'),12000);
   if(!ok)return {rows:[],note:'no notifications'};

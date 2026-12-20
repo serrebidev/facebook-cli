@@ -10,9 +10,10 @@ const POST_EXTRA_SECS: u64 = 120;
 /// default 25 s comes on top of the limit, or navigation plus a long scroll overruns it and every
 /// gathered row is lost.
 /// pokes gathers with the same budget shape as the category lists
-/// (js/ops.js): 120 ms per row asked, 25 s to 120 s.
+/// (js/ops.js): 120 ms per row asked, 25 s to 120 s. birthdays
+/// gathers the same way, so it shares the allowance.
 fn pokes_extra_secs(argv: &[String]) -> u64 {
-    if argv.first().map(String::as_str) != Some("pokes") {
+    if !matches!(argv.first().map(String::as_str), Some("pokes" | "birthdays")) {
         return 0;
     }
     let n = argv
@@ -153,6 +154,8 @@ async fn run_inner(d: &Daemon, argv: &[String], _cwd: &str, out: &Out) -> Res<()
         "group-videos" => crate::group_categories::group_videos(d, &argv[1..], out).await,
         "pokes" => crate::pokes::pokes(d, &argv[1..], out).await,
         "poke" => crate::pokes::poke(d, &argv[1..], out).await,
+        "birthdays" => crate::birthdays::birthdays(d, &argv[1..], out).await,
+        "birthday-wish" => crate::birthdays::birthday_wish(d, &argv[1..], out).await,
         "group-files" => crate::group_categories::group_files(d, &argv[1..], out).await,
         "group-events" => crate::group_categories::group_events(d, &argv[1..], out).await,
         "group-about" => crate::group_categories::group_about(d, &argv[1..], out).await,
@@ -206,5 +209,8 @@ mod tests {
         assert_eq!(pokes_extra_secs(&argv(&["pokes"])), 0);
         assert_eq!(pokes_extra_secs(&argv(&["pokes", "-n", "1000"])), 95);
         assert_eq!(pokes_extra_secs(&argv(&["posts", "-n", "1000"])), 0);
+        // birthdays gathers with the same budget shape
+        assert_eq!(pokes_extra_secs(&argv(&["birthdays"])), 0);
+        assert_eq!(pokes_extra_secs(&argv(&["birthdays", "-n", "1000"])), 95);
     }
 }
