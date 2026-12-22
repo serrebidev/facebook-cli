@@ -307,6 +307,14 @@ try{
   assert.match(await fb('unlock','1234'),/^unlocked/);
   assert.equal(await evaluate('JSON.stringify(JSON.parse(localStorage.unlocked))'),true);
  });
+ await check('unlock says so when the encrypted chats are already open',async()=>{
+  await evaluate('localStorage.pinStyle=JSON.stringify("open");localStorage.restored="true";localStorage.removeItem("unlocked");JSON.stringify(true)');
+  assert.match(await fb('unlock','1234'),/^nothing to unlock/);
+ });
+ await check('notifications: no See all row, unread flag, clean text and older ones',async()=>{
+  const rows=(await fb('notifs','-n','5')).split('\n').map(r=>r.split('\t').slice(0,3));
+  assert.deepEqual(rows,[['2 hours ago','!','Alice commented on your post.'],['4 days ago','-','Bob sent you a friend request.'],['5 days ago','-','Carol liked your photo.']]);
+ });
  await check('unlock types a segmented PIN and presses Continue',async()=>{
   await evaluate('localStorage.restored="false";localStorage.pinStyle=JSON.stringify("segmented");localStorage.removeItem("unlocked");JSON.stringify(true)');
   assert.match(await fb('unlock','1234'),/^unlocked/);

@@ -454,7 +454,13 @@ impl Browser {
     /// Focus emulation keeps a page visible, and Chrome does not freeze a visible page: it
     /// accepts the request and goes on drawing 60 frames a second. So the emulated focus goes
     /// first, and comes back last.
+    ///
+    /// Windowless pages are left alone: they draw nothing anyway, and one put to sleep takes
+    /// idle time away from the other Facebook pages, whose timers then run 5 s late.
     pub async fn set_lifecycle(&self, t: &Tab, frozen: bool) {
+        if t.hidden {
+            return;
+        }
         for (method, params) in lifecycle_calls(frozen) {
             let _ = self.cdp.call(Some(&t.session), method, params).await;
         }

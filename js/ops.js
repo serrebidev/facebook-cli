@@ -658,20 +658,34 @@
   return before!==undefined&&blockText!==before;
  };
  F.notifs=async(n)=>{
-  const ok=await waitFor(()=>document.querySelector('[role=main] [role=list] [role=listitem] a[href]')||document.querySelector('[role=list] [role=listitem] a[href]'),12000);
+  const items=()=>[...document.querySelectorAll('[role=list] [role=listitem]')];
+  const ok=await waitFor(()=>items().some(li=>li.querySelector('a[href]')),12000);
   if(!ok)return {rows:[],note:'no notifications'};
   await sleep(500);
-  const sc=document;
-  const rows=await gather(n,()=>[...document.querySelectorAll('[role=list] [role=listitem]')].map(li=>{
-   const a=li.querySelector('a[href]');if(!a)return null;
-   const unread=!![...a.querySelectorAll('[role=button]')].length;
-   const ch=vtext(a);
-   const ti=ch.findIndex(c=>TIME.test(c));
-   const time=ti>=0?ch[ti]:'';
-   const body=ch.filter((c,i)=>i!==ti&&!/^(Chưa đọc|Unread|Non lu)$/i.test(c)).join(' ').replace(/ ([:,.!?])/g,'$1');
-   const h=abs(a.href);
-   return {k:h+body,v:[time,unread?'!':'-',trunc(body,140),{r:'p',v:h}]};
-  }).filter(Boolean));
+  const UNREAD=/^(Chưa đọc|Unread|Non lu)$/i;let pressed=0;
+  const rows=await gather(n,()=>{
+   const all=items(),out=[];
+   for(const li of all){
+    const a=li.querySelector('a[href]');if(!a)continue;
+    const h=abs(a.href);
+    if(/^\/notifications\/?(\?|$)/.test(h)&&!/notif_id/.test(h))continue; // Facebook's own "See all" link
+    const buttons=new Set([...a.querySelectorAll('[role=button]')].flatMap(b=>vtext(b)));
+    const ch=vtext(a).filter(c=>!buttons.has(c));
+    const unread=ch.some(c=>UNREAD.test(c));
+    const ti=ch.findIndex(c=>TIME.test(c));
+    const time=ti>=0?ch[ti]:'';
+    const body=ch.filter((c,i)=>i!==ti&&!UNREAD.test(c)).join(' ').replace(/ ([:,.!?])/g,'$1');
+    out.push({k:h+body,v:[time,unread?'!':'-',trunc(body,140),{r:'p',v:h}]});
+   }
+   // Older ones load only from the button below the last row ("See previous
+   // notifications"), then by scrolling. Found by its place in the list, in any language.
+   if(out.length<n&&Date.now()-pressed>3000){
+    const last=all[all.length-1],list=last&&last.closest('[role=list]');
+    const more=list&&[...list.querySelectorAll('[role=button]')].find(b=>F.visible(b)&&!b.closest('[role=listitem]')&&(last.compareDocumentPosition(b)&Node.DOCUMENT_POSITION_FOLLOWING));
+    if(more){pressed=Date.now();more.click();}
+   }
+   return out;
+  });
   return {rows:rows.map(r=>r.v)};
  };
  F.profile=async(n)=>{

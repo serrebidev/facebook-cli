@@ -1,6 +1,8 @@
 (()=>{
  if(window.__fb)return;
- const sleep=ms=>new Promise(r=>setTimeout(r,ms));
+ // The browser's own timer, taken before Facebook replaces it: Facebook's waits for idle
+ // time and adds 5 s to every pause while the browser reports none (live 2026-12-22).
+ const timer=globalThis.setTimeout,sleep=ms=>new Promise(r=>timer(r,ms));
  const clean=s=>(s||'').replace(/[͏​-‏⁠﻿]/g,'').replace(/(?:Accounts with a verified badge have been authenticated and can be Meta Verified subscribers or notable persons or brands|Les comptes avec un badge Vérifié ont été authentifiés\. Il peut s[’']agir d[’']abonnés Meta Verified ou de personnes ou de marques notables)\.?/gi,'Verified').replace(/[ \t \u202f]+/g,' ').replace(/ *\n */g,'\n').trim();
  const vtext=root=>{const w=document.createTreeWalker(root,NodeFilter.SHOW_TEXT);const o=[];let n;while(n=w.nextNode()){const t=n.nodeValue;if(!t||!t.trim()||t.includes('͏'))continue;const p=n.parentElement;if(!p||p.closest('blockquote'))continue;const c=t.replace(/(?:Accounts with a verified badge have been authenticated and can be Meta Verified subscribers or notable persons or brands|Les comptes avec un badge Vérifié ont été authentifiés\. Il peut s[’']agir d[’']abonnés Meta Verified ou de personnes ou de marques notables)\.?/gi,'Verified').replace(/[​-‏⁠﻿]/g,'').replace(/ /g,' ').trim();if(c)o.push(c);}return o;};
  const waitFor=async(f,ms=10000,step=60)=>{const t=Date.now();for(;;){let v;try{v=await f()}catch(e){}if(v)return v;if(Date.now()-t>ms)return null;await sleep(step);}};
