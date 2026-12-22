@@ -450,15 +450,14 @@ impl Browser {
     /// Freeze or unfreeze a tab's page: a frozen page runs no timers and
     /// renders nothing, so a parked background tab costs no CPU. Best
     /// effort — a browser that refuses leaves the page exactly as it was.
+    ///
+    /// Focus emulation keeps a page visible, and Chrome does not freeze a visible page: it
+    /// accepts the request and goes on drawing 60 frames a second. So the emulated focus goes
+    /// first, and comes back last.
     pub async fn set_lifecycle(&self, t: &Tab, frozen: bool) {
-        let _ = self
-            .cdp
-            .call(
-                Some(&t.session),
-                "Page.setWebLifecycleState",
-                json!({"state": if frozen { "frozen" } else { "active" }}),
-            )
-            .await;
+        for (method, params) in lifecycle_calls(frozen) {
+            let _ = self.cdp.call(Some(&t.session), method, params).await;
+        }
     }
 
     pub async fn key(&self, t: &Tab, key: &str, code: &str, vk: u32, modifiers: u32) -> Res<()> {
@@ -525,6 +524,22 @@ impl Browser {
         self.mouse(t, "mousePressed", x, y, "left", 1).await?;
         self.mouse(t, "mouseReleased", x, y, "left", 1).await
     }
+}
+
+fn lifecycle_calls(frozen: bool) -> [(&'static str, Value); 2] {
+    let focus = ("Emulation.setFocusEmulationEnabled", json!({"enabled": !frozen}));
+    let state = |state: &str| ("Page.setWebLifecycleState", json!({"state": state}));
+    if frozen { [focus, state("frozen")] } else { [state("active"), focus] }
+}
+
+#[test]
+fn a_page_loses_its_emulated_focus_before_it_is_frozen() {
+    let [first, last] = lifecycle_calls(true);
+    assert_eq!(first, ("Emulation.setFocusEmulationEnabled", json!({"enabled": false})));
+    assert_eq!(last, ("Page.setWebLifecycleState", json!({"state": "frozen"})));
+    let [first, last] = lifecycle_calls(false);
+    assert_eq!(first, ("Page.setWebLifecycleState", json!({"state": "active"})));
+    assert_eq!(last, ("Emulation.setFocusEmulationEnabled", json!({"enabled": true})));
 }
 
 // Windowless targets delay trusted mouse events used to reveal post links. Never pool
