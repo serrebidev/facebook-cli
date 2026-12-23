@@ -99,13 +99,20 @@
  F.composeDialog=()=>{const exposed=d=>!window.__fbPostGroup||F.visible(d)&&!d.closest('[aria-hidden=true],[hidden],[inert]');const k=window.__fbComposer;return k&&k.isConnected&&exposed(k)?k:dialogs().find(d=>exposed(d)&&d.querySelector('[role=textbox]'));};
  F.composeFocus=()=>{const d=F.composeDialog();const tb=d&&d.querySelector('[role=textbox]');if(!tb)return false;tb.focus();return true;};
  F.composeCheck=text=>{if(window.__fbAnonymous&&(!anonOn()||anonPrompt()!==window.__fbAnonymous))return 'anonymous posting is no longer on; nothing was posted';if(window.__fbPostGroup){const checked=F.composeGroupCheck(window.__fbPostGroup);if(checked!==true)return checked;}const d=F.composeDialog();if(!d)return 'no composer; nothing was posted';const tb=d.querySelector('[role=textbox]');if(!tb&&window.__fbComposer)return true;const draft=clean(tb.innerText);return draft===clean(text)?true:!draft?'composer text is empty; nothing was posted':'composer text does not match the requested text; nothing was posted';};
- F.composeAttach=async(name,mime,b64)=>{
+ // the bytes arrive beforehand as base64 chunks (upBegin/upChunk in msg.js), one CDP call each
+ const uploaded=(name,mime)=>{
+  const parts=window.__fbUp;window.__fbUp=null;if(!parts?.length)return null;
+  const dt=new DataTransfer();
+  dt.items.add(new File(parts.map(p=>{const bin=atob(p);const u8=new Uint8Array(bin.length);for(let i=0;i<bin.length;i++)u8[i]=bin.charCodeAt(i);return u8;}),name,{type:mime}));
+  return dt.files;
+ };
+ F.composeAttach=async(name,mime)=>{
+  const files=uploaded(name,mime);
   const d=F.composeDialog();const inp=d&&d.querySelector('input[type=file]');
   if(!inp)return 'no file input';
-  const bin=atob(b64);const u8=new Uint8Array(bin.length);for(let i=0;i<bin.length;i++)u8[i]=bin.charCodeAt(i);
-  const dt=new DataTransfer();dt.items.add(new File([u8],name,{type:mime}));
+  if(!files)return 'no data';
   const before=d.querySelectorAll('img[src^="blob:"],video').length;
-  inp.files=dt.files;inp.dispatchEvent(new Event('change',{bubbles:true}));
+  inp.files=files;inp.dispatchEvent(new Event('change',{bubbles:true}));
   const ok=await waitFor(()=>d.querySelectorAll('img[src^="blob:"],video').length>before||d.querySelectorAll('img[src^="data:"]').length>0,15000,150);
   return ok?true:'no preview';
  };
@@ -229,9 +236,11 @@ F.AUD=AUD;
  // AUD.friends set above, which already knew Czech and Slovak).
  const FRIEND_ADD=/^(Add friend|Thêm bạn bè|Ajouter un ami|Ajouter|Añadir a amigos|Agregar a amigos|Freund hinzufügen|Aggiungi agli amici|Vriend toevoegen|Dodaj do znajomych|Přidat si mezi přátele|Přidat přítele|Pridať si medzi priateľov|Pridať priateľa|Adicionar amigo|Adicionar aos amigos|Arkadaş ekle|Добавить в друзья|Додати в друзі|Lägg till vän|Legg til venn|Tilføj ven|Lisää kaveriksi|Lisää ystäväksi)$/i;
  const FRIEND_SENT=/^(Friend request sent|Request sent|Cancel request|Đã gửi lời mời kết bạn|Demande envoyée|Annuler la demande|Solicitud enviada|Cancelar solicitud|Freundschaftsanfrage gesendet|Anfrage gesendet|Richiesta inviata|Annulla richiesta|Verzoek verzonden|Verzoek annuleren|Wysłano zaproszenie|Anuluj zaproszenie|Žádost odeslána|Žádost o přátelství odeslána|Zrušit žádost|Žiadosť odoslaná|Žiadosť o priateľstvo odoslaná|Zrušiť žiadosť|Solicitação enviada|Cancelar solicitação|İstek gönderildi|İsteği iptal et|Заявка отправлена|Отменить заявку|Запит надіслано|Скасувати запит|Förfrågan skickad|Avbryt förfrågan|Forespørsel sendt|Avbryt forespørsel|Anmodning sendt|Annuller anmodning|Pyyntö lähetetty|Peruuta pyyntö)$/i;
- const FRIEND_IS=/^(Friends|Bạn bè|Amis|Amigos|Přátelé|Priatelia|Znajomi|Freunde|Amici|Vrienden|Arkadaşlar|Друзья|Друзі|Vänner|Venner|Kaverit)$/i;
+ const FRIEND_IS=/^(Friends|Bạn bè|Amis|Amigos|Přátelé|Priatelia|Znajomi|Freunde|Amici|Vrienden|Arkadaşlar|Друзья|Друзі|Vänner|Venner|Kaverit|Sõbrad)$/i;
  F.FRIEND={add:FRIEND_ADD,sent:FRIEND_SENT,is:FRIEND_IS};
- const friendButton=()=>{const m=main();if(!m)return null;return [...m.querySelectorAll('[role=button]')].find(x=>{const t=btnText(x).split('\n')[0].trim();return FRIEND_ADD.test(t)||FRIEND_SENT.test(t)||FRIEND_IS.test(t);})||null;};
+ // Only the profile header's own button counts: above the tab strip where the profile has one, and
+ // never in a feed, list or dialog, whose Add friend buttons belong to other people.
+ const friendButton=()=>{const m=main();if(!m)return null;const tl=m.querySelector('[role=tablist]');return [...m.querySelectorAll('[role=button]')].filter(x=>!x.closest('[role=tablist],[role=feed],[role=list],[role=article],[role=dialog]')&&(!tl||tl.compareDocumentPosition(x)&Node.DOCUMENT_POSITION_PRECEDING)).find(x=>{const t=btnText(x).split('\n')[0].trim();return FRIEND_ADD.test(t)||FRIEND_SENT.test(t)||FRIEND_IS.test(t);})||null;};
  F.friendState=()=>{const b=friendButton();if(!b)return 'no-button';const t=btnText(b).split('\n')[0].trim();if(FRIEND_IS.test(t))return 'friends';if(FRIEND_SENT.test(t))return 'requested';if(FRIEND_ADD.test(t))return 'can-add';return 'no-button';};
  F.friendAdd=async()=>{const st=F.friendState();if(st!=='can-add')return st;const b=friendButton();if(!b)return 'no-button';b.click();const ok=await waitFor(()=>{const s=F.friendState();return s==='requested'||s==='friends'?s:null;},8000,200);return ok||'unconfirmed';};
  // What the profile actually shows when no friend button is recognized:
@@ -471,13 +480,13 @@ F.AUD=AUD;
   if(!hit)return 'condition not found; options: '+list.map(o=>clean(o.innerText||'')).filter(Boolean).slice(0,8).join(' | ');
   hit.click();await sleep(300);return true;
  };
- F.sellAttach=async(name,mime,b64)=>{
+ F.sellAttach=async(name,mime)=>{
+  const files=uploaded(name,mime);
   const inp=document.querySelector('[role=main] input[type=file],input[type=file]');
   if(!inp)return 'no file input';
-  const bin=atob(b64);const u8=new Uint8Array(bin.length);for(let i=0;i<bin.length;i++)u8[i]=bin.charCodeAt(i);
-  const dt=new DataTransfer();dt.items.add(new File([u8],name,{type:mime}));
+  if(!files)return 'no data';
   const before=document.querySelectorAll('img[src^="blob:"]').length;
-  inp.files=dt.files;inp.dispatchEvent(new Event('change',{bubbles:true}));
+  inp.files=files;inp.dispatchEvent(new Event('change',{bubbles:true}));
   const ok=await waitFor(()=>document.querySelectorAll('img[src^="blob:"]').length>before,20000,200);
   return ok?true:'no preview after attach';
  };

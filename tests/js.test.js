@@ -391,7 +391,8 @@ const F = global.window.__fb;
   // "friends", not "no-button".
   let profileButtons = [];
   vm.runInContext('document.querySelector = () => globalThis.__fakeMain;', ctx);
-  ctx.__fakeMain = { querySelectorAll: () => profileButtons };
+  let tabs = null;
+  ctx.__fakeMain = { querySelectorAll: () => profileButtons, querySelector: () => tabs };
   profileButtons = [button('div', 'Přátelé')];
   assert.strictEqual(G.friendState(), 'friends', 'Czech Friends button is already friends');
   profileButtons = [button('div', 'Pridať si medzi priateľov')];
@@ -401,6 +402,17 @@ const F = global.window.__fb;
   profileButtons = [button('div', 'Message')];
   assert.strictEqual(G.friendState(), 'no-button');
   assert.strictEqual(G.friendButtonLabels(), 'Message', 'the diagnostic names the buttons on screen');
+  // A profile without its own Add friend button: a suggestion's button belongs to somebody else.
+  const inList = Object.assign(button('div', 'Add friend'), { closest: s => (s.includes('[role=list]') ? {} : null) });
+  profileButtons = [button('div', 'Message'), inList];
+  assert.strictEqual(G.friendState(), 'no-button', 'a suggested person in a list is not this profile');
+  const header = button('div', 'Friends'), below = button('div', 'Add friend');
+  tabs = { compareDocumentPosition: x => (x === header ? 2 : 4) };
+  vm.runInContext('globalThis.Node = { ...globalThis.Node, DOCUMENT_POSITION_PRECEDING: 2 };', ctx);
+  profileButtons = [below];
+  assert.strictEqual(G.friendState(), 'no-button', 'a button below the tab strip is not this profile');
+  profileButtons = [below, header];
+  assert.strictEqual(G.friendState(), 'friends');
   vm.runInContext('document.querySelector = () => null;', ctx);
   console.log('js friend labels ok');
   console.log('js audience labels ok');
@@ -893,6 +905,21 @@ console.log('js removed-newest ok');
     new Function(fs.readFileSync(path.join(__dirname, '../js/msg.js'), 'utf8')).call(global.window);
     assert.deepStrictEqual(await F4.deleteChat('/t/123/', true), { dry: true }, 'Czech "Odstranit chat" must be offered as delete');
     console.log('js deleteChat Czech menu ok');
+    // Facebook keeps closed dialogs in the page: the confirmation is the one on screen.
+    const pressed = [];
+    let rows = [row];
+    grid.querySelectorAll = s => (s.includes('row') ? rows : []);
+    const dialog = (name, shown) => {
+      const b = { name, innerText: 'Odstranit chat', isConnected: true, getClientRects: () => (shown ? [1] : []) };
+      return { isConnected: true, getClientRects: () => (shown ? [1] : []), querySelectorAll: () => [b] };
+    };
+    const open = [dialog('closed', false), dialog('confirm', true)];
+    F4.press = x => { menuOpen = true; if (x.name) { pressed.push(x.name); rows = []; } };
+    const plain = document.querySelectorAll;
+    document.querySelectorAll = s => (s.includes('dialog') ? open : plain(s));
+    assert.deepStrictEqual(await F4.deleteChat('/t/123/', false), { ok: true });
+    assert.deepStrictEqual(pressed, ['confirm']);
+    console.log('js deleteChat confirmation ok');
   }
 
   const opsSrc = fs.readFileSync(path.join(__dirname, '../js/ops.js'), 'utf8');

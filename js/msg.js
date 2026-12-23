@@ -782,7 +782,7 @@
   if(dry)return {dry:true};
   F.press(item);
   // Facebook asks once more in a dialog: press its Delete button
-  const dlgBtn=await waitFor(()=>{const d=dialogs()[0];if(!d)return null;return [...d.querySelectorAll('[role=button]')].find(b=>DELETE.test(firstLine(b.innerText)))||null},2500);
+  const dlgBtn=await waitFor(()=>dialogs().filter(F.visible).flatMap(d=>[...d.querySelectorAll('[role=button]')]).find(b=>F.visible(b)&&DELETE.test(firstLine(b.innerText)))||null,2500);
   if(dlgBtn)F.press(dlgBtn);
   const gone=await waitFor(()=>!rowOf(),8000,200);
   return gone?{ok:true}:'delete was pressed but the chat is still in the inbox list';
@@ -879,7 +879,7 @@
   if(dry)return {dry:true};
   F.press(item);
   // no confirm dialog is expected; if one opens with an Archive button, press it
-  const dlgBtn=await waitFor(()=>{const d=dialogs()[0];if(!d)return null;return [...d.querySelectorAll('[role=button]')].find(b=>ARCHIVE.test(firstLine(b.innerText)))||null},1500);
+  const dlgBtn=await waitFor(()=>dialogs().filter(F.visible).flatMap(d=>[...d.querySelectorAll('[role=button]')]).find(b=>F.visible(b)&&ARCHIVE.test(firstLine(b.innerText)))||null,1500);
   if(dlgBtn)F.press(dlgBtn);
   const gone=await waitFor(()=>!rowOf(),8000,200);
   return gone?{ok:true}:'archive was pressed but the chat is still in the inbox list';

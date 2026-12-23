@@ -351,6 +351,13 @@ fn thread_of_profile(p: &str) -> String {
     format!("/messages/t/{}/", p.trim_matches('/'))
 }
 
+/// A ref can also name a post, a photo or a group. A thread path built from one of those opens some
+/// other chat, so only a thread or a person is accepted.
+fn thread_of_ref(p: &str) -> Option<String> {
+    let path = thread_of_profile(p);
+    (is_thread_path(&path) && (p.starts_with("/messages/") || !path.contains('?'))).then_some(path)
+}
+
 /// Messages go to people: a substring match may be the wrong chat (the chat list loads lazily, so
 /// the exact name might not have been seen yet). Sending/removing needs an exact name, a ref, an id,
 /// @person, or an explicit --fuzzy.
@@ -384,7 +391,9 @@ impl Resolved {
 
 pub async fn resolve(d: &Daemon, b: &std::sync::Arc<Browser>, spec: &str) -> Res<Resolved> {
     if let Some(p) = d.refs.get(spec) {
-        return Resolved::path(thread_of_profile(&p));
+        return Resolved::path(
+            thread_of_ref(&p).ok_or_else(|| format!("{spec} is not a chat or a person"))?,
+        );
     }
     if let Some(who) = spec.strip_prefix('@') {
         let path = thread_of_profile(&crate::ops::profile_path(d, b, who).await?);
@@ -858,7 +867,7 @@ const MAX_ATTACHMENT: usize = 25 * 1024 * 1024;
 /// Base64 chunk size sent per CDP call (a multiple of 4: every chunk decodes on its own).
 const CHUNK: usize = 3 * 1024 * 1024;
 
-fn mime_of(name: &str) -> &'static str {
+pub(crate) fn mime_of(name: &str) -> &'static str {
     match name
         .rsplit('.')
         .next()
@@ -867,13 +876,17 @@ fn mime_of(name: &str) -> &'static str {
         .as_str()
     {
         "png" => "image/png",
-        "jpg" | "jpeg" => "image/jpeg",
+        "jpg" | "jpeg" | "jfif" => "image/jpeg",
         "gif" => "image/gif",
         "webp" => "image/webp",
         "heic" => "image/heic",
-        "mp4" => "video/mp4",
+        "avif" => "image/avif",
+        "bmp" => "image/bmp",
+        "mp4" | "m4v" => "video/mp4",
         "mov" => "video/quicktime",
         "webm" => "video/webm",
+        "mkv" => "video/x-matroska",
+        "avi" => "video/x-msvideo",
         "mp3" => "audio/mpeg",
         "wav" => "audio/wav",
         "m4a" => "audio/mp4",
@@ -939,7 +952,9 @@ fn read_attachment(path: &str) -> Res<Vec<u8>> {
     Ok(bytes)
 }
 
-async fn attach(b: &std::sync::Arc<Browser>, t: &Tab, name: &str, bytes: &[u8]) -> Res<()> {
+/// Hand the bytes to the page in chunks, for `attach`, `composeAttach` or `sellAttach` to use:
+/// Chrome closes the whole connection on a single message over 100 MB.
+pub(crate) async fn upload(b: &Browser, t: &Tab, bytes: &[u8]) -> Res<()> {
     use base64::Engine;
     let b64 = base64::engine::general_purpose::STANDARD.encode(bytes);
     b.eval(t, "window.__fb.upBegin()").await?;
@@ -949,6 +964,11 @@ async fn attach(b: &std::sync::Arc<Browser>, t: &Tab, name: &str, bytes: &[u8]) 
         b.eval(t, &format!("window.__fb.upChunk({})", json!(piece)))
             .await?;
     }
+    Ok(())
+}
+
+async fn attach(b: &std::sync::Arc<Browser>, t: &Tab, name: &str, bytes: &[u8]) -> Res<()> {
+    upload(b, t, bytes).await?;
     let js = format!(
         "window.__fb.attach({},{})",
         json!(name),
@@ -1400,6 +1420,15 @@ mod tests {
                 && !has_visible_char("")
         );
         assert_eq!(mime_of("Photo.JPG"), "image/jpeg");
+        for (name, mime) in [
+            ("clip.webm", "video/webm"),
+            ("clip.M4V", "video/mp4"),
+            ("clip.mkv", "video/x-matroska"),
+            ("clip.avi", "video/x-msvideo"),
+            ("photo.heic", "image/heic"),
+        ] {
+            assert_eq!(mime_of(name), mime);
+        }
         assert_eq!(mime_of("data.xyz"), "application/octet-stream");
         assert_eq!(mime_of("noext"), "application/octet-stream");
         assert_eq!(CHUNK % 4, 0);
@@ -1424,6 +1453,30 @@ mod tests {
         assert!(!is_thread_path("/messages/"));
         assert!(!is_thread_path("/messages/e2ee/t/"));
         assert!(!is_thread_path("/profile.php?id=1"));
+    }
+
+    #[test]
+    fn only_chat_and_person_refs_are_message_targets() {
+        for (path, thread) in [
+            ("/profile.php?id=123", "/messages/t/123/"),
+            ("/people/Some-One/61512345678901/", "/messages/t/61512345678901/"),
+            ("/some.vanity", "/messages/t/some.vanity/"),
+            ("/messages/e2ee/t/9/", "/messages/e2ee/t/9/"),
+        ] {
+            assert_eq!(thread_of_ref(path).as_deref(), Some(thread));
+        }
+        for path in [
+            "/some.page/posts/pfbid02abc",
+            "/groups/123",
+            "/groups/123/posts/456",
+            "/reel/123/",
+            "/photo?fbid=1&set=a.2",
+            "/photo.php?fbid=1",
+            "/permalink.php?story_fbid=1&id=2",
+            "/watch?v=1",
+        ] {
+            assert_eq!(thread_of_ref(path), None, "{path}");
+        }
     }
 
     #[test]
