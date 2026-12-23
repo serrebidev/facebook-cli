@@ -604,8 +604,8 @@ impl FeedBuf {
         }
     }
 
-    async fn take(&self, n: usize) -> Res<Vec<Post>> {
-        let deadline = Instant::now() + Duration::from_secs(60);
+    async fn take(&self, n: usize, wait: Duration) -> Res<Vec<Post>> {
+        let deadline = Instant::now() + wait;
         loop {
             let notified = self.wake.notified();
             tokio::pin!(notified);
@@ -651,7 +651,7 @@ pub async fn feed(d: &Daemon, args: &[String], out: &Out) -> Res<()> {
     let b = d.browser(out).await?;
     d.feed.start(&b, a.flag("refresh")).await;
     let urls = a.flag("urls");
-    for p in d.feed.take(a.n.unwrap_or(10)).await? {
+    for p in d.feed.take(a.n.unwrap_or(10), Duration::from_secs(60)).await? {
         out.line(format_post(d, &p, urls, a.flag("reaction-state")));
     }
     Ok(())
@@ -762,7 +762,18 @@ pub async fn post_menu(d: &Daemon, args: &[String], out: &Out) -> Res<()> {
 
 #[cfg(test)]
 mod tests {
-    use super::{author_ref_prefix, reaction_prefix, Post};
+    use super::{Duration, FeedBuf, author_ref_prefix, reaction_prefix, Post};
+
+    #[tokio::test]
+    async fn a_feed_that_loaded_nothing_in_time_is_an_error() {
+        let feed = FeedBuf::default();
+        feed.inner.lock().await.running = true;
+        let wait = Duration::from_millis(1);
+        let e = feed.take(2, wait).await.unwrap_err();
+        assert!(e.contains("still loading"), "{e}");
+        feed.inner.lock().await.posts.push(Post::default());
+        assert_eq!(feed.take(2, wait).await.unwrap().len(), 1);
+    }
 
     #[test]
     fn author_ref_prefix_carries_the_profile_path() {
