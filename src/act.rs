@@ -23,26 +23,7 @@ fn ok(v: &Value) -> Res<()> {
     }
 }
 
-pub fn mime_of(name: &str) -> &'static str {
-    match name
-        .rsplit('.')
-        .next()
-        .unwrap_or("")
-        .to_lowercase()
-        .as_str()
-    {
-        "png" => "image/png",
-        "gif" => "image/gif",
-        "webp" => "image/webp",
-        "mp4" => "video/mp4",
-        "mov" => "video/quicktime",
-        "pdf" => "application/pdf",
-        _ => "image/jpeg",
-    }
-}
-
-pub fn file_arg(path: &str, cwd: &str) -> Res<(String, &'static str, String)> {
-    use base64::Engine;
+pub fn file_arg(path: &str, cwd: &str) -> Res<(String, &'static str, Vec<u8>)> {
     let full = crate::proto::resolve_path(cwd, path);
     let bytes = std::fs::read(&full).map_err(|e| format!("{full}: {e}"))?;
     let name = std::path::Path::new(&full)
@@ -50,12 +31,8 @@ pub fn file_arg(path: &str, cwd: &str) -> Res<(String, &'static str, String)> {
         .and_then(|n| n.to_str())
         .unwrap_or("file")
         .to_string();
-    let mime = mime_of(&name);
-    Ok((
-        name,
-        mime,
-        base64::engine::general_purpose::STANDARD.encode(bytes),
-    ))
+    let mime = crate::messenger::mime_of(&name);
+    Ok((name, mime, bytes))
 }
 
 async fn type_into(b: &Browser, t: &Tab, text: &str) -> Res<()> {
@@ -144,16 +121,12 @@ pub async fn post(d: &Daemon, args: &[String], cwd: &str, out: &Out) -> Res<()> 
             type_into(&b, &t, &text).await?;
         }
         ok(&b.eval(&t, &format!("window.__fb.composeCheck({})", json!(text))).await?)?;
-        for (name, mime, b64) in &files {
+        for (name, mime, bytes) in &files {
+            crate::messenger::upload(&b, &t, bytes).await?;
             ok(&b
                 .eval(
                     &t,
-                    &format!(
-                        "window.__fb.composeAttach({},{},{})",
-                        json!(name),
-                        json!(mime),
-                        json!(b64)
-                    ),
+                    &format!("window.__fb.composeAttach({},{})", json!(name), json!(mime)),
                 )
                 .await?)?;
         }
@@ -1043,7 +1016,7 @@ pub async fn sell(d: &Daemon, args: &[String], cwd: &str, out: &Out) -> Res<()> 
         return Err("usage: sell <title, 100 chars max> --price N [--condition new|like-new|good|fair] [--category name] [--desc text] [--img file]... [--video file]".into());
     }
     let price = a.opt("price").ok_or("--price is required (0 = free)")?;
-    if price.parse::<f64>().map(|p| p < 0.0).unwrap_or(true) {
+    if !price.parse::<f64>().is_ok_and(|p| p.is_finite() && p >= 0.0) {
         return Err(format!("--price must be a number, got '{price}'"));
     }
     let condition = a.opt("condition").map(|s| match s {
@@ -1088,16 +1061,12 @@ pub async fn sell(d: &Daemon, args: &[String], cwd: &str, out: &Out) -> Res<()> 
         if opened != Value::Bool(true) {
             return Err("the marketplace sell form did not open".into());
         }
-        for (name, mime, b64) in &files {
+        for (name, mime, bytes) in &files {
+            crate::messenger::upload(&b, &t, bytes).await?;
             ok(&b
                 .eval(
                     &t,
-                    &format!(
-                        "window.__fb.sellAttach({},{},{})",
-                        json!(name),
-                        json!(mime),
-                        json!(b64)
-                    ),
+                    &format!("window.__fb.sellAttach({},{})", json!(name), json!(mime)),
                 )
                 .await?)?;
         }

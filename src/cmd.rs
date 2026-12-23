@@ -9,11 +9,22 @@ const POST_EXTRA_SECS: u64 = 120;
 /// groupMembers scrolls 60 ms per member asked, 25 s to 120 s (js/ops.js). The time past the
 /// default 25 s comes on top of the limit, or navigation plus a long scroll overruns it and every
 /// gathered row is lost.
-/// pokes gathers with the same budget shape as the category lists
-/// (js/ops.js): 120 ms per row asked, 25 s to 120 s. birthdays
-/// gathers the same way, so it shares the allowance.
-fn pokes_extra_secs(argv: &[String]) -> u64 {
-    if !matches!(argv.first().map(String::as_str), Some("pokes" | "birthdays")) {
+/// These lists gather 120 ms per row asked, 25 s to 120 s (js/ops.js), and get the same allowance.
+fn list_extra_secs(argv: &[String]) -> u64 {
+    if !matches!(
+        argv.first().map(String::as_str),
+        Some(
+            "pokes"
+                | "birthdays"
+                | "group-photos"
+                | "group-videos"
+                | "group-files"
+                | "group-events"
+                | "profile-photos"
+                | "profile-albums"
+                | "profile-reels"
+        )
+    ) {
         return 0;
     }
     let n = argv
@@ -70,7 +81,7 @@ pub async fn run(d: &Daemon, argv: &[String], cwd: &str, out: &Out) -> Res<()> {
         } else {
             0
         };
-        base + files * 130 + post + unlock + members_extra_secs(argv) + pokes_extra_secs(argv)
+        base + files * 130 + post + unlock + members_extra_secs(argv) + list_extra_secs(argv)
     };
     match tokio::time::timeout(
         std::time::Duration::from_secs(limit),
@@ -183,7 +194,7 @@ async fn run_inner(d: &Daemon, argv: &[String], _cwd: &str, out: &Out) -> Res<()
 
 #[cfg(test)]
 mod tests {
-    use super::{members_extra_secs, pokes_extra_secs};
+    use super::{list_extra_secs, members_extra_secs};
 
     fn argv(a: &[&str]) -> Vec<String> {
         a.iter().map(|s| s.to_string()).collect()
@@ -205,12 +216,14 @@ mod tests {
     }
 
     #[test]
-    fn pokes_allowance_covers_the_gather() {
-        assert_eq!(pokes_extra_secs(&argv(&["pokes"])), 0);
-        assert_eq!(pokes_extra_secs(&argv(&["pokes", "-n", "1000"])), 95);
-        assert_eq!(pokes_extra_secs(&argv(&["posts", "-n", "1000"])), 0);
+    fn list_allowance_covers_the_gather() {
+        assert_eq!(list_extra_secs(&argv(&["pokes"])), 0);
+        assert_eq!(list_extra_secs(&argv(&["pokes", "-n", "1000"])), 95);
+        assert_eq!(list_extra_secs(&argv(&["posts", "-n", "1000"])), 0);
         // birthdays gathers with the same budget shape
-        assert_eq!(pokes_extra_secs(&argv(&["birthdays"])), 0);
-        assert_eq!(pokes_extra_secs(&argv(&["birthdays", "-n", "1000"])), 95);
+        assert_eq!(list_extra_secs(&argv(&["birthdays"])), 0);
+        assert_eq!(list_extra_secs(&argv(&["birthdays", "-n", "1000"])), 95);
+        assert_eq!(list_extra_secs(&argv(&["group-videos", "g", "-n", "1000"])), 95);
+        assert_eq!(list_extra_secs(&argv(&["profile-photos", "w", "-n", "500", "--by"])), 35);
     }
 }
