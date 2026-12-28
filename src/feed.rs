@@ -394,6 +394,16 @@ struct Inner {
     actions: Vec<(String, oneshot::Sender<Res<Value>>)>,
 }
 
+/// Idle time before the pump nudges the page for more posts, by how many
+/// nudges have already gone unanswered since the last new post: the first
+/// nudge comes quickly (a stalled page usually resumes within a second of
+/// one), later ones back off so a genuinely exhausted feed is not hammered.
+/// (BlindFB #106: at a flat 3 s, the wait for the first nudge left silent
+/// gaps of about 4 s in the feed.)
+fn nudge_delay(unanswered: u32) -> Duration {
+    Duration::from_secs(1).saturating_mul(1 << unanswered.min(3))
+}
+
 /// Read-ahead beyond what callers asked for. Small on purpose: Facebook keeps only the last
 /// 10-25 posts of a scrolled feed mounted, and post-menu needs the cards of the posts being
 /// read still there.
@@ -446,6 +456,7 @@ impl FeedBuf {
             let mut last = Instant::now();
             let mut reloads = 0;
             let mut nudged = Instant::now();
+            let mut nudges = 0u32;
             let mut seen_urls = std::collections::HashSet::new();
             let mut frozen = false;
             loop {
@@ -509,6 +520,7 @@ impl FeedBuf {
                 if !posts.is_empty() {
                     last = Instant::now();
                     reloads = 0;
+                    nudges = 0;
                     let mut g = self.inner.lock().await;
                     if g.epoch != epoch {
                         return Ok(());
@@ -526,12 +538,13 @@ impl FeedBuf {
                     open().await?;
                     last = Instant::now();
                     continue;
-                } else if last.elapsed() > Duration::from_secs(3)
-                    && nudged.elapsed() > Duration::from_secs(3)
+                } else if last.elapsed() > nudge_delay(nudges)
+                    && nudged.elapsed() > nudge_delay(nudges)
                 {
                     // Facebook sometimes stops adding posts at the bottom of the page
                     bounded(10, b.eval(&t, "window.__fbFeed.nudge()")).await?;
                     nudged = Instant::now();
+                    nudges += 1;
                 }
                 bounded(10, b.eval(&t, "window.__fbFeed.scroll()")).await?;
                 tokio::time::sleep(Duration::from_millis(150)).await;
@@ -604,7 +617,22 @@ impl FeedBuf {
         }
     }
 
-    async fn take(&self, n: usize, wait: Duration) -> Res<Vec<Post>> {
+    /// Returns as soon as at least one post is ready instead
+    /// of waiting for all `n`: a caller printing rows as they come (the
+    /// `fb feed` command) shows the first post at once, not after the last
+    /// one loads. `demand` is the caller's total need across repeated calls,
+    /// so the pump keeps reading that far ahead.
+    async fn take_up_to(&self, n: usize, demand: usize, wait: Duration) -> Res<Vec<Post>> {
+        self.take_inner(n, demand, wait, false).await
+    }
+
+    async fn take_inner(
+        &self,
+        n: usize,
+        demand: usize,
+        wait: Duration,
+        wait_for_all: bool,
+    ) -> Res<Vec<Post>> {
         let deadline = Instant::now() + wait;
         loop {
             let notified = self.wake.notified();
@@ -613,11 +641,15 @@ impl FeedBuf {
             {
                 let mut g = self.inner.lock().await;
                 let have = g.posts.len() - g.cursor;
-                if g.want < n {
-                    g.want = n;
+                if g.want < demand {
+                    g.want = demand;
                     self.wake.notify_waiters(); // the producer may be parked at its read-ahead limit
                 }
-                if have >= n || (!g.running && have > 0) || Instant::now() > deadline {
+                if have >= n
+                    || (have > 0 && !wait_for_all)
+                    || (!g.running && have > 0)
+                    || Instant::now() > deadline
+                {
                     if have == 0 && n > 0 {
                         g.want = 0;
                         return Err("the feed is still loading; try again".into());
@@ -651,8 +683,29 @@ pub async fn feed(d: &Daemon, args: &[String], out: &Out) -> Res<()> {
     let b = d.browser(out).await?;
     d.feed.start(&b, a.flag("refresh")).await;
     let urls = a.flag("urls");
-    for p in d.feed.take(a.n.unwrap_or(10), Duration::from_secs(60)).await? {
-        out.line(format_post(d, &p, urls, a.flag("reaction-state")));
+    // Print each post as it is ready (BlindFB #106): the first post is
+    // usually readable seconds before the last one loads, and a reader
+    // should not have to wait for the whole batch to see it.
+    let want = a.n.unwrap_or(10);
+    let deadline = Instant::now() + Duration::from_secs(60);
+    let mut got = 0usize;
+    while got < want {
+        let wait = deadline.saturating_duration_since(Instant::now());
+        match d.feed.take_up_to(want - got, want, wait).await {
+            Ok(posts) => {
+                if posts.is_empty() {
+                    break;
+                }
+                for p in &posts {
+                    out.line(format_post(d, p, urls, a.flag("reaction-state")));
+                }
+                got += posts.len();
+            }
+            // Some posts already printed: ending quietly serves the reader
+            // better than an error after the fact.
+            Err(_) if got > 0 => break,
+            Err(e) => return Err(e),
+        }
     }
     Ok(())
 }
@@ -762,17 +815,50 @@ pub async fn post_menu(d: &Daemon, args: &[String], out: &Out) -> Res<()> {
 
 #[cfg(test)]
 mod tests {
-    use super::{Duration, FeedBuf, author_ref_prefix, reaction_prefix, Post};
+    use super::{Duration, FeedBuf, Instant, author_ref_prefix, nudge_delay, reaction_prefix, Post};
 
     #[tokio::test]
     async fn a_feed_that_loaded_nothing_in_time_is_an_error() {
         let feed = FeedBuf::default();
         feed.inner.lock().await.running = true;
         let wait = Duration::from_millis(1);
-        let e = feed.take(2, wait).await.unwrap_err();
+        let e = feed.take_inner(2, 2, wait, true).await.unwrap_err();
         assert!(e.contains("still loading"), "{e}");
         feed.inner.lock().await.posts.push(Post::default());
-        assert_eq!(feed.take(2, wait).await.unwrap().len(), 1);
+        assert_eq!(feed.take_inner(2, 2, wait, true).await.unwrap().len(), 1);
+    }
+
+    #[test]
+    fn first_nudge_is_quick_and_later_nudges_back_off() {
+        assert_eq!(nudge_delay(0), Duration::from_secs(1));
+        assert_eq!(nudge_delay(1), Duration::from_secs(2));
+        assert_eq!(nudge_delay(2), Duration::from_secs(4));
+        assert_eq!(nudge_delay(3), Duration::from_secs(8));
+        assert_eq!(nudge_delay(9), Duration::from_secs(8));
+    }
+
+    #[tokio::test]
+    async fn take_up_to_returns_what_is_ready_without_waiting_for_the_rest() {
+        let feed = FeedBuf::default();
+        {
+            let mut g = feed.inner.lock().await;
+            g.running = true;
+            g.posts.push(Post::default());
+            g.posts.push(Post::default());
+        }
+        let started = Instant::now();
+        let out = feed
+            .take_up_to(5, 5, Duration::from_secs(30))
+            .await
+            .unwrap();
+        assert_eq!(out.len(), 2);
+        assert!(started.elapsed() < Duration::from_secs(5), "took {:?}", started.elapsed());
+        // A later call still waits for posts that have not arrived.
+        let e = feed
+            .take_up_to(3, 3, Duration::from_millis(1))
+            .await
+            .unwrap_err();
+        assert!(e.contains("still loading"), "{e}");
     }
 
     #[test]
