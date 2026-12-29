@@ -2302,16 +2302,64 @@ console.log('js removed-newest ok');
   const link = F5.parseMessage(article(rich, [card('https://www.youtube.com/watch?v=abc123', 'Big Buck Bunny\nYouTube')]), null);
   assert.strictEqual(link.text, 'One rich content attachment attached');
   assert.strictEqual(link.xma, 'Shared link: Big Buck Bunny. YouTube');
+  assert.strictEqual(link.link, 'https://www.youtube.com/watch?v=abc123', 'the card target is what activating the message opens');
   const wrapped = F5.parseMessage(article(rich, [card('https://l.facebook.com/l.php?u=https%3A%2F%2Fexample.com%2Fpost&h=xyz', 'Example Story')]), null);
   assert.strictEqual(wrapped.xma, 'Shared link: Example Story (example.com)', 'redirect wrapper unwraps to the real target');
+  assert.strictEqual(wrapped.link, 'https://example.com/post', 'the open target unwraps too');
   const story = F5.parseMessage(article(rich, [card('https://www.facebook.com/stories/123456/7890/', 'Karen Smith\nStory')]), null);
   assert.strictEqual(story.xma, 'Shared story: Karen Smith. Story');
+  assert.strictEqual(story.link, 'https://www.facebook.com/stories/123456/7890/');
   const reel = F5.parseMessage(article(rich, [card('https://www.facebook.com/reel/987654/', 'Funny cat\nReels')]), null);
   assert.strictEqual(reel.xma, 'Shared reel: Funny cat. Reels');
+  assert.strictEqual(reel.link, 'https://www.facebook.com/reel/987654/');
   const plain = F5.parseMessage(article('At 9:13 PM, Karen: hello there', []), null);
   assert.strictEqual(plain.xma, '', 'plain text message has no rich attachment');
+  assert.strictEqual(plain.link, '', 'plain text message has nothing to open');
   const senderOnly = F5.parseMessage(article(rich, [card('https://www.facebook.com/karen.smith', 'Karen Smith')]), null);
   assert.strictEqual(senderOnly.xma, '', 'the sender profile link is not a rich attachment');
+  assert.strictEqual(senderOnly.link, '', 'the sender profile link is not an open target');
   global.window = savedWindow; global.document = savedDocument; global.location = savedLocation;
   console.log('js rich attachment ok');
+})();
+
+// BlindFB #107: a message carrying a file or a piece of media must carry
+// the address activating it opens. Before, the row held only a label
+// ("[file]", "[img]") and Enter on it did nothing.
+(() => {
+  const savedWindow = global.window, savedDocument = global.document, savedLocation = global.location;
+  const F6 = { ...F };
+  global.window = { __fb: F6 };
+  global.location = { href: 'https://www.facebook.com/messages/t/1' };
+  global.document = { body: {}, documentElement: {}, querySelectorAll: () => [], querySelector: () => null };
+  new Function(fs.readFileSync(path.join(__dirname, '../js/msg.js'), 'utf8')).call(global.window);
+  const anchor = href => ({ getAttribute: k => (k === 'href' ? href : null), hasAttribute: () => false, innerText: '' });
+  const article = (label, bySelector) => ({
+    getAttribute: k => (k === 'data-message-id' ? 'mfile' : null),
+    matches: s => s.includes('data-message-id'),
+    closest: () => null,
+    getBoundingClientRect: () => ({ right: 100, left: 0, width: 100, height: 10 }),
+    querySelector: s => (s.includes('data-message-id') ? { getAttribute: () => 'mfile' } : null),
+    querySelectorAll: s => {
+      if (s.includes('aria-label')) return [{ getAttribute: () => label }];
+      return bySelector[s] || [];
+    },
+  });
+  const file = F6.parseMessage(article('At 9:14 PM, Karen: report.pdf', {
+    'a[href*="/messenger_media"],a[download],a[href*="attachment"]': [anchor('https://www.facebook.com/messenger_media/?attachment_id=99&message_id=mfile')],
+  }), null);
+  assert.strictEqual(file.att, 'file');
+  assert.strictEqual(file.link, 'https://www.facebook.com/messenger_media/?attachment_id=99&message_id=mfile', 'a file opens at its own address');
+  const photo = F6.parseMessage(article('At 9:15 PM, Karen sent a photo', {
+    'a[href]': [anchor('https://www.facebook.com/photo/?fbid=12345')],
+    img: [{ clientWidth: 200, src: 'https://scontent.example/photo.jpg' }],
+  }), null);
+  assert.strictEqual(photo.att, 'img');
+  assert.strictEqual(photo.link, 'https://www.facebook.com/photo/?fbid=12345', 'a photo opens at the page it is wrapped in');
+  const bare = F6.parseMessage(article('At 9:16 PM, Karen sent a photo', {
+    img: [{ clientWidth: 200, src: 'https://scontent.example/photo.jpg' }],
+  }), null);
+  assert.strictEqual(bare.att, 'img');
+  assert.strictEqual(bare.link, '', 'a photo with no link around it has nothing to open');
+  global.window = savedWindow; global.document = savedDocument; global.location = savedLocation;
+  console.log('js attachment link ok');
 })();

@@ -5,8 +5,9 @@
  // renders as one big link card, and Facebook's own label for the message
  // is only "One rich content attachment attached": the card's own words
  // are the message. Take the kind from the card's target and the title
- // and subtitle from the card's text lines. '' when the message carries
- // no such card.
+ // and subtitle from the card's text lines. Returns the words and the
+ // card's target (what activating the message opens); null when the
+ // message carries no such card.
  const richAttachment=(a,text)=>{
   for(const l of a.querySelectorAll('a[href]')){
    const raw=l.getAttribute('href')||'';
@@ -28,7 +29,27 @@
    let out='Shared '+kind+': '+lines[0];
    if(lines[1]&&lines[1]!==lines[0])out+='. '+lines[1];
    else if(kind==='link'&&!fb)out+=' ('+url.hostname+')';
-   return out;
+   return {text:out,url:url.href};
+  }
+  return null;
+ };
+ // What activating a message opens when it carries no rich card: a file
+ // the message offers (its own download address), or the photo/video
+ // page a piece of media is wrapped in. '' when the message carries
+ // nothing openable (a photo with no link around it stays a label only).
+ const attachmentLink=a=>{
+  for(const l of a.querySelectorAll('a[href*="/messenger_media"],a[download],a[href*="attachment"]')){
+   const raw=l.getAttribute('href')||'';
+   if(!raw||raw.startsWith('#'))continue;
+   try{return new URL(raw,location.href).href}catch{continue}
+  }
+  for(const l of a.querySelectorAll('a[href]')){
+   const raw=l.getAttribute('href')||'';
+   if(!raw||raw.startsWith('#')||l.hasAttribute('download')||/messenger_media/.test(raw))continue;
+   let url;try{url=new URL(raw,location.href)}catch{continue}
+   if(url.hostname==='l.facebook.com'&&url.searchParams.get('u')){try{url=new URL(url.searchParams.get('u'))}catch{continue}}
+   if(/(^|\.)facebook\.com$/.test(url.hostname)&&F.profilePath(url.href))continue;
+   if(/^\/photo/.test(url.pathname)||url.searchParams.has('fbid')||/^\/watch|\/videos\//.test(url.pathname))return url.href;
   }
   return '';
  };
@@ -47,8 +68,10 @@
   const re=[];
   for(const l of labels){const r=/^(\d+)[^;]*?(\S+);/.exec(l);if(r&&/emoji|cảm xúc|reaction|réaction/i.test(l))re.push(r[2]+(+r[1]>1?r[1]:''));}
   const idEl=a.matches('[data-message-id]')?a:[...a.querySelectorAll('[data-message-id]')].find(e=>e.closest('[role=article]')===a);
-  const xma=richAttachment(a,text);
-  return {id:idEl?idEl.getAttribute('data-message-id'):'',t,from:mine===true?'me':sender,sender,mine,text,att:[...new Set(att)].join(','),re:re.join(''),xma};
+  const rich=richAttachment(a,text);
+  const xma=rich?rich.text:'';
+  const link=rich?rich.url:attachmentLink(a);
+  return {id:idEl?idEl.getAttribute('data-message-id'):'',t,from:mine===true?'me':sender,sender,mine,text,att:[...new Set(att)].join(','),re:re.join(''),xma,link};
  };
  window.__fb.parseMessage=parseArticle;
  const scrolls=p=>p.scrollHeight>p.clientHeight+20&&/auto|scroll/.test(getComputedStyle(p).overflowY);
