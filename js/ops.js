@@ -159,7 +159,8 @@
  // A link the reader can see (display:contents wrappers have no boxes of their own).
  const linkShown=a=>{const st=getComputedStyle(a);return st.visibility==='visible'&&(a.getClientRects().length>0||st.display==='contents'&&!!clean(a.innerText))};
  /* an item's name is the first line of its first link; the other lines of all its links are details */
- const addLines=(m,p,lines)=>{const cur=m.get(p);if(!cur){m.set(p,{name:lines[0],info:lines.slice(1)});return}for(const l of lines)if(l!==cur.name&&!cur.info.includes(l))cur.info.push(l)};
+ /* a picture's label ("Profile picture for X") names an item only until a link with text does */
+ const addLines=(m,p,lines,label=false)=>{const cur=m.get(p);if(!cur){m.set(p,{name:lines[0],info:lines.slice(1),label});return}if(cur.label&&!label){cur.name=lines[0];cur.label=false}else if(label)return;for(const l of lines)if(l!==cur.name&&!cur.info.includes(l))cur.info.push(l)};
  /* details can render on a later scroll pass than the name, so every pass merges into one entry
     per path; hidden anchors never count toward n; names come from rendered lines, not text nodes */
  const linkList=async(n,sel,pathOf,acc=new Map())=>{
@@ -167,10 +168,11 @@
    for(const a of document.querySelectorAll(sel)){
     const p=pathOf(a.getAttribute('href'));if(!p||!linkShown(a))continue;
     let lines=(a.innerText||'').split('\n').map(clean).filter(Boolean);
-    if(!lines.length)lines=[clean(a.getAttribute('aria-label')||a.querySelector?.('img[alt]')?.alt||'')].filter(Boolean);
+    const pictured=!lines.length;
+    if(pictured)lines=[clean(a.getAttribute('aria-label')||a.querySelector?.('img[alt]')?.alt||'')].filter(Boolean);
     /* a labelled action on an item already named ("View group": aria-label = its text) is not a detail */
     const label=clean(a.getAttribute('aria-label')||'');if(acc.has(p)&&label&&label===lines.join(' '))continue;
-    if(lines.length)addLines(acc,p,lines);
+    if(lines.length)addLines(acc,p,lines,pictured);
    }
    return [...acc.keys()].map(k=>({k}));
   };

@@ -2020,6 +2020,8 @@ console.log('js removed-newest ok');
     link('/groups/999', ['Hidden Item'], true),
     link('/groups/111', ['City Library']),
     Object.assign(link('/groups/111', ['View']), { getAttribute: k => (k === 'href' ? '/groups/111' : k === 'aria-label' ? 'View' : null) }),
+    // the picture link comes first and has only a label (a managed Page, live 2026-12-30)
+    Object.assign(link('/groups/222', []), { getAttribute: k => (k === 'href' ? '/groups/222' : k === 'aria-label' ? 'Profile picture for Jazz Night' : null) }),
     link('/groups/222', ['Jazz Night']),
   ];
   let pass = 0;
