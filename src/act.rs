@@ -553,19 +553,18 @@ pub async fn comment(d: &Daemon, args: &[String], out: &Out) -> Res<()> {
     let r = async {
         open_post(&b, &t, &path).await?;
         ok(&b.eval(&t, "window.__fb.commentFocus()").await?)?;
-        b.eval(&t, "window.__fb.commentMark()").await?;
         type_into(&b, &t, &text).await?;
+        ok(&b.eval(&t, "window.__fb.commentMark()").await?)?;
         same_account(&b, gen0)?;
         if out.cancelled() {
             return Err("cancelled by client; nothing was commented".into());
         }
         b.key(&t, "Enter", "Enter", 13, 0).await?;
         let deadline = Instant::now() + Duration::from_secs(15);
-        let js = format!("window.__fb.commentSent({})", json!(text));
         // our own new comment, by content: someone else's comment arriving must not confirm ours
-        while b.eval(&t, &js).await? != Value::Bool(true) {
+        while b.eval(&t, "window.__fb.commentSent()").await? != Value::Bool(true) {
             if Instant::now() > deadline {
-                return Err("comment not confirmed (timeout)".into());
+                return Err("comment not confirmed; it may have been posted: open the post to check before trying again".into());
             }
             tokio::time::sleep(Duration::from_millis(150)).await;
         }
@@ -699,6 +698,69 @@ pub async fn friend_add(d: &Daemon, args: &[String], out: &Out) -> Res<()> {
                 Ok(())
             }
             other => Err(format!("friend request not confirmed (state: {other})")),
+        }
+    }
+    .await;
+    b.release(t).await;
+    r
+}
+
+/// Remove a friend, from the menu of the Friends button on their profile. Someone who is not a
+/// friend is reported, nothing is pressed. --dry stops before the menu item.
+pub async fn unfriend(d: &Daemon, args: &[String], out: &Out) -> Res<()> {
+    let a = parse(args, &[], &["dry"])?;
+    let [spec] = a.pos.as_slice() else {
+        return Err("usage: unfriend <ref|url|@handle|id> [--dry]".into());
+    };
+    // a plain name is never searched: the first hit may be a different person
+    let exact = d.refs.get(spec).is_some()
+        || spec.starts_with(['/', '@'])
+        || spec.starts_with("http")
+        || (!spec.is_empty() && spec.bytes().all(|c| c.is_ascii_digit()));
+    if !exact {
+        return Err("unfriend needs a profile ref, url, @handle or id, not a name".into());
+    }
+    let b: Arc<Browser> = d.browser(out).await?;
+    let gen0 = b.generation.load(std::sync::atomic::Ordering::SeqCst);
+    // mutations hold the shared side of the account lock; an account import takes the exclusive side
+    let _account = d.account.read().await;
+    if b.generation.load(std::sync::atomic::Ordering::SeqCst) != gen0 {
+        return Err(
+            "the account changed while this command waited; nothing was done, try again".into(),
+        );
+    }
+    let p = crate::ops::profile_path(d, &b, spec).await?;
+    let t = b.acquire().await?;
+    same_account(&b, gen0)?;
+    let r = async {
+        b.goto(&t, &format!("https://www.facebook.com{p}")).await?;
+        let state = b.eval(&t, "window.__fb.unfriendPrepare()").await?;
+        match state.as_str().unwrap_or("") {
+            "ready" => {}
+            "can-add" | "requested" => {
+                out.line("not friends");
+                return Ok(());
+            }
+            "no-item" => return Err("no Unfriend in this profile's Friends menu; nothing was changed".into()),
+            _ => return Err("no Friends button on this profile; nothing was changed".into()),
+        }
+        if a.flag("dry") {
+            out.line("dry: possible, nothing was changed");
+            return Ok(());
+        }
+        same_account(&b, gen0)?;
+        if out.cancelled() {
+            return Err("cancelled by client; nothing was changed".into());
+        }
+        match b.eval(&t, "window.__fb.unfriend()").await? {
+            Value::Bool(true) => {
+                out.line("unfriended");
+                Ok(())
+            }
+            other => Err(format!(
+                "unfriending not confirmed (state: {}); open the profile to check",
+                other.as_str().unwrap_or("unknown")
+            )),
         }
     }
     .await;

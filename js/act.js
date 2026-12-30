@@ -559,6 +559,16 @@ F.AUD=AUD;
    await sleep(500);
   }
  };
+ // a Page's Following button opens a "Follow settings" dialog: Unfollow is one of its choices, saved by a
+ // button (Update) that is unavailable until the choice changes
+ const unfollowChoice=()=>{for(const d of dialogs())if(F.visible(d)){const l=[...d.querySelectorAll('label')].find(l=>F.visible(l)&&UNFOLLOW.test(first(btnText(l))));const radio=l&&l.querySelector('input[type=radio]');if(radio)return {d,radio};}return null;};
+ const chooseUnfollow=async({d,radio})=>{
+  const buttons=()=>[...d.querySelectorAll('[role=button]')].filter(F.visible);
+  const off=buttons().filter(b=>!F.enabled(b)).map(actionLabel);
+  if(off.length!==1)return null;
+  radio.click();
+  return waitFor(()=>buttons().find(b=>F.enabled(b)&&actionLabel(b)===off[0]),3000,100);
+ };
  // follow (on) or unfollow (!on), then read the state back; already there = nothing pressed
  let followAction=null;
  F.followPrepare=async on=>{
@@ -571,7 +581,16 @@ F.AUD=AUD;
   else{
    // a header "Following" opens its own menu with Unfollow; otherwise the "…" menu holds the item
    let m;
-   if(hb){F.press(hb);m=await waitFor(()=>{const m=openMenu();return menuItem(m,UNFOLLOW)?m:null;},3000,100);}else m=await followMenu();
+   if(hb){
+    F.press(hb);
+    const opened=await waitFor(()=>{const m=openMenu();return menuItem(m,UNFOLLOW)?{m}:unfollowChoice();},8000,100);
+    if(opened&&opened.radio){
+     const save=await chooseUnfollow(opened);
+     if(!save){await closeMenu();return 'no-item';}
+     followAction={button:save,on,label:actionLabel(save)};return 'ready';
+    }
+    m=opened&&opened.m;
+   }else m=await followMenu();
    const it=menuItem(m,on?FOLLOW:UNFOLLOW);
    if(!it){await closeMenu();return 'no-item';}
    followAction={button:it,on};return 'ready';
@@ -581,8 +600,8 @@ F.AUD=AUD;
  F.followPress=()=>{
   const action=followAction;followAction=null;
   if(!action)return 'no-item';
-  const {button,on}=action;
-  if(!button.isConnected||!F.visible(button)||!F.enabled(button)||!(on?FOLLOW:UNFOLLOW).test(first(btnText(button))))return 'no-item';
+  const {button,on,label}=action;
+  if(!button.isConnected||!F.visible(button)||!F.enabled(button)||!(label?actionLabel(button)===label:(on?FOLLOW:UNFOLLOW).test(first(btnText(button)))))return 'no-item';
   F.press(button);return 'pressed';
  };
  F.followConfirm=async on=>{
@@ -637,6 +656,32 @@ F.AUD=AUD;
  F.postRoot=postRoot;
  F.postReady=async()=>{const r=await waitFor(postRoot,15000);if(r)await sleep(600);return !!r;};
  const MENU_RE={del:/Chuyển vào thùng rác|Move to trash|Move to Recycle|Xóa bài viết|Delete post|Supprimer|Déplacer vers la corbeille|Xóa|Удалить публикацию|Переместить в корзину|Kustuta postitus|Teisalda prügikasti/i};
+ // ---- unfriend: in the menu of a friend's Friends button; Facebook asks once more before it removes anyone
+ const UNFRIEND=/^(Unfriend|Hủy kết bạn|Retirer de la liste d.ami.*|Retirer|Als Freund\/?(in)? entfernen|Freund\/?(in)? entfernen|Eliminar de (mis )?amigos|Eliminar amigo|Rimuovi dagli amici|Ontvrienden|Vriend verwijderen|Usuń ze znajomych|Odebrat z přátel|Odstrániť z priateľov|Odobrať z priateľov|Desfazer amizade|Remover amizade|Arkadaşlarımdan çıkar|Arkadaşlıktan çıkar|Удалить из друзей|Удалить из списка друзей|Видалити з друзів|Ta bort som vän|Fjern som venn|Fjern som ven|Poista kavereista|Eemalda sõprade hulgast|Eemalda sõbralistist)$/i;
+ const CONFIRM=/^(Confirm|Unfriend|Xác nhận|Hủy kết bạn|Confirmer|Bestätigen|Confirmar|Conferma|Bevestigen|Potwierdź|Potvrdit|Potvrdiť|Onayla|Подтвердить|Підтвердити|Bekräfta|Bekreft|Bekræft|Vahvista|Kinnita)$/i;
+ F.unfriendPrepare=async()=>{
+  const st=await waitFor(()=>{const s=F.friendState();return s!=='no-button'?s:null;},10000,200);
+  if(st!=='friends')return st||'no-button';
+  // a button pressed before the page is ready does nothing: press again while no menu opened
+  for(let i=0;i<3;i++){
+   const b=friendButton();
+   if(b&&!openMenu())F.press(b);
+   if(await waitFor(()=>menuItem(openMenu(),UNFRIEND),5000,100))return 'ready';
+  }
+  await closeMenu();return 'no-item';
+ };
+ F.unfriend=async()=>{
+  const item=menuItem(openMenu(),UNFRIEND);if(!item)return 'no-item';
+  const old=new Set(dialogs().filter(F.visible));
+  F.press(item);
+  const yes=await waitFor(()=>{for(const d of dialogs())if(F.visible(d)&&!old.has(d)){const bs=actionControls(d).filter(b=>F.visible(b)&&F.enabled(b)&&CONFIRM.test(actionLabel(b)));if(bs.length===1)return bs[0];}return null;},8000,100);
+  if(!yes)return 'no-confirm';
+  F.press(yes);
+  // the header can be without a button while it is redrawn, or for good when this person takes no requests
+  let since=0;
+  const gone=await waitFor(()=>{const s=F.friendState();if(s==='can-add')return true;if(s!=='no-button'){since=0;return false;}since||=Date.now();return Date.now()-since>=2500;},12000,150);
+  return gone?true:'unconfirmed';
+ };
  // two steps so the caller can still abort before the irreversible click
  F.postDeleteOpen=async()=>{
   const r=postRoot();if(!r)return 'no post';
@@ -661,29 +706,44 @@ F.AUD=AUD;
   const gone=await waitFor(()=>!act.isConnected,10000,200);
   return gone?true:'delete not confirmed by facebook';
  };
- F.commentFocus=()=>{
-  const r=postRoot();if(!r)return 'no post';
-  const tbs=[...r.querySelectorAll('[role=textbox][contenteditable=true]')];
-  const tb=tbs[tbs.length-1];
-  if(!tb)return 'no comment box';
-  tb.scrollIntoView({block:'center'});tb.focus();return true;
+ const REPLY_BOX=/^(Reply|Yanıtla|Trả lời|Répondre|Ответить|Odpovědět|Odpovedať|Vasta)(?!\p{L})/iu;
+ // the post's own box: a reply box, in or beside a comment, would answer that comment instead
+ const commentBox=()=>{const r=postRoot();return r&&[...r.querySelectorAll('[role=textbox][contenteditable=true]')].filter(b=>F.visible(b)&&!b.closest('[role=article]')&&!REPLY_BOX.test(b.getAttribute('aria-label')||'')).pop()||null;};
+ F.commentFocus=async()=>{
+  if(!postRoot())return 'no post';
+  for(let i=0;i<4;i++){
+   // Facebook draws the box 3 to 7 seconds after the post itself (live 2026-12-30)
+   const tb=await waitFor(commentBox,15000,100);
+   if(!tb)return 'no comment box on this post (comments can be turned off or limited); nothing was commented';
+   if(clean(F.postText(tb)))return 'the comment box already holds text; nothing was commented';
+   tb.scrollIntoView({block:'center'});tb.focus();
+   // a page still loading can replace the box it has just drawn
+   await sleep(300);
+   if(tb.isConnected&&document.activeElement===tb)return true;
+  }
+  return 'the comment box does not take the cursor; nothing was commented';
  };
- // remember the comments already there; `commentSent` is true once a NEW one carries our text
- F.commentMark=()=>{const r=postRoot();window.__fbCmtBefore=new WeakSet(r?r.querySelectorAll('[role=article][aria-label]'):[]);return true;};
- F.commentSent=text=>{
-  const r=postRoot();if(!r||!window.__fbCmtBefore)return false;
-  const want=clean(text).toLowerCase();
-  // our submit empties the comment box; a box still holding text means ours is pending or failed, so a
-  // matching comment that appeared is somebody else's
-  const tbs=[...r.querySelectorAll('[role=textbox][contenteditable=true]')];
-  const box=tbs[tbs.length-1];
-  if(box&&clean(box.innerText||''))return false;
-  // a chunk that IS our text ("ok" must not match someone else's "this looks okay"); multi-line text falls back to containment
-  const multi=want.includes('\n');
+ // Letters and digits only: Facebook shortens links and draws emoji as pictures. Text without any compares as it is.
+ const words=t=>{const s=clean(t).toLowerCase();return s.replace(/https?:\/\/(www\.)?/g,'').replace(/[^\p{L}\p{N}]/gu,'')||s.replace(/\s/g,'');};
+ let sending=null;
+ // Right before Enter: what the box holds, and the comments already there. `commentSent` is true once a NEW one says it.
+ F.commentMark=()=>{
+  const box=commentBox(),want=box&&document.activeElement===box?words(F.postText(box)):'';
+  if(!want)return 'the comment box did not take the text; nothing was commented';
+  sending={box,want,before:new Set(postRoot().querySelectorAll('[role=article][aria-label]'))};
+  return true;
+ };
+ F.commentSent=()=>{
+  const r=postRoot();if(!r||!sending)return false;
+  const {box,want,before}=sending;
+  // our submit empties the box; one still holding text means ours is pending or failed, so a matching
+  // comment that appeared is somebody else's
+  if(box.isConnected&&clean(F.postText(box)))return false;
   return [...r.querySelectorAll('[role=article][aria-label]')].some(a=>{
-   if(window.__fbCmtBefore.has(a))return false;
-   if(multi)return clean(a.innerText||'').toLowerCase().includes(want);
-   return vtext(a).some(c=>clean(c).toLowerCase()===want);
+   // a comment still being posted has a temporary client id in its link
+   if(before.has(a)||a.querySelector('a[href*="comment_id=client"]'))return false;
+   // the whole text ("ok" must not match "this looks okay"); long text can be cut behind See more
+   return [...a.querySelectorAll('[dir=auto]')].some(e=>{const said=words(F.postText(e));return said===want||want.length>40&&said.startsWith(want.slice(0,40));});
   });
  };
  F.likeInfo=async()=>{

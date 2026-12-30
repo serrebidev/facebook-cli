@@ -156,6 +156,7 @@ async fn run_inner(d: &Daemon, argv: &[String], _cwd: &str, out: &Out) -> Res<()
         "comment" => crate::act::comment(d, &argv[1..], out).await,
         "react" => crate::act::react(d, &argv[1..], out).await,
         "friend-add" => crate::act::friend_add(d, &argv[1..], out).await,
+        "unfriend" => crate::act::unfriend(d, &argv[1..], out).await,
         "group-join" => crate::act::group_join(d, &argv[1..], out).await,
         "group-apply" => crate::act::group_apply(d, &argv[1..], out).await,
         "group-leave" => crate::act::group_leave(d, &argv[1..], out).await,

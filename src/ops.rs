@@ -423,43 +423,57 @@ async fn hub_list(
 ) -> Res<()> {
     let a = parse(args, &[], &["urls"])?;
     let b = d.browser(out).await?;
+    let (rows, note) = hub_rows(&b, url, js, a.n.unwrap_or(default_n)).await?;
+    hub_print(d, out, &rows, a.flag("urls"));
+    if let Some(note) = note {
+        out.err(format!("{note}\n"));
+    }
+    Ok(())
+}
+
+/// One hub list's rows (name, path, details) and the note Facebook's page left instead of rows.
+async fn hub_rows(
+    b: &std::sync::Arc<Browser>,
+    url: &str,
+    js: &str,
+    n: usize,
+) -> Res<(Vec<Value>, Option<String>)> {
     let t = b.acquire().await?;
     let r = async {
         b.goto(&t, url).await?;
         let v = b
-            .eval(
-                &t,
-                &format!("window.__fb.{js}({}).then(JSON.stringify)", a.n.unwrap_or(default_n)),
-            )
+            .eval(&t, &format!("window.__fb.{js}({n}).then(JSON.stringify)"))
             .await?;
         let v: Value =
             serde_json::from_str(v.as_str().unwrap_or("{}")).map_err(|e| e.to_string())?;
         if let Some(e) = v["err"].as_str() {
             return Err(e.to_string());
         }
-        for row in v["rows"].as_array().cloned().unwrap_or_default() {
-            let cells: Vec<Value> = row.as_array().cloned().unwrap_or_default();
-            let get = |i: usize| cells.get(i).and_then(Value::as_str).unwrap_or("");
-            let path = get(1);
-            let id = if a.flag("urls") {
-                format!("https://www.facebook.com{path}")
-            } else {
-                d.refs.put('u', path)
-            };
-            out.line(format!(
-                "{}\t{id}\t{}",
-                get(0).replace(['\t', '\n'], " "),
-                get(2).replace(['\t', '\n'], " ")
-            ));
-        }
-        if let Some(note) = v["note"].as_str() {
-            out.err(format!("{note}\n"));
-        }
-        Ok(())
+        Ok((
+            v["rows"].as_array().cloned().unwrap_or_default(),
+            v["note"].as_str().map(String::from),
+        ))
     }
     .await;
     b.release(t).await;
     r
+}
+
+fn hub_print(d: &Daemon, out: &Out, rows: &[Value], urls: bool) {
+    for row in rows {
+        let get = |i: usize| row[i].as_str().unwrap_or("");
+        let path = get(1);
+        let id = if urls {
+            format!("https://www.facebook.com{path}")
+        } else {
+            d.refs.put('u', path)
+        };
+        out.line(format!(
+            "{}\t{id}\t{}",
+            get(0).replace(['\t', '\n'], " "),
+            get(2).replace(['\t', '\n'], " ")
+        ));
+    }
 }
 
 /// The events on your events page (facebook.com/events): rows are
@@ -468,10 +482,44 @@ pub async fn events(d: &Daemon, args: &[String], out: &Out) -> Res<()> {
     hub_list(d, args, out, "https://www.facebook.com/events/", "events", 50).await
 }
 
-/// The pages on your pages page (facebook.com/pages): rows are name,
-/// ref (or the page URL with --urls), category / follower info.
+/// The Pages you manage, then the Pages you follow: rows are name, ref (or the page URL with
+/// --urls), category / follower info. Plain facebook.com/pages opens Discover, Facebook's
+/// suggestions of Pages you do not follow.
 pub async fn pages(d: &Daemon, args: &[String], out: &Out) -> Res<()> {
-    hub_list(d, args, out, "https://www.facebook.com/pages/", "pages", 100).await
+    let a = parse(args, &[], &["urls"])?;
+    let n = a.n.unwrap_or(100);
+    let b = d.browser(out).await?;
+    let url = |category| format!("https://www.facebook.com/pages/?category={category}");
+    let (own_url, followed_url) = (url("your_pages"), url("liked"));
+    let (own, followed) = tokio::join!(
+        hub_rows(&b, &own_url, "pages", n),
+        hub_rows(&b, &followed_url, "pages", n)
+    );
+    let (followed, note) = followed?;
+    let own = match own {
+        Ok((rows, _)) => rows,
+        Err(e) => {
+            out.err(format!("the Pages you manage could not be read: {e}\n"));
+            Vec::new()
+        }
+    };
+    let rows = merge_rows(own, followed, n);
+    hub_print(d, out, &rows, a.flag("urls"));
+    if let Some(note) = note.filter(|_| rows.is_empty()) {
+        out.err(format!("{note}\n"));
+    }
+    Ok(())
+}
+
+/// Both lists in order, each path once, at most `n` rows.
+fn merge_rows(first: Vec<Value>, second: Vec<Value>, n: usize) -> Vec<Value> {
+    let mut seen = std::collections::HashSet::new();
+    first
+        .into_iter()
+        .chain(second)
+        .filter(|row| seen.insert(row[1].as_str().unwrap_or("").to_lowercase()))
+        .take(n)
+        .collect()
 }
 
 /// The places on the places page (facebook.com/places): rows are name,
@@ -780,5 +828,17 @@ mod tests {
     fn enc_percent_encodes_utf8() {
         assert_eq!(enc("Thanh Tùng"), "Thanh%20T%C3%B9ng");
         assert_eq!(enc("a-b_c.d~e"), "a-b_c.d~e");
+    }
+
+    #[test]
+    fn a_managed_page_you_also_follow_is_listed_once() {
+        let row = |name: &str, path: &str| serde_json::json!([name, path, ""]);
+        let own = vec![row("Mine", "/mine")];
+        let followed = vec![row("Other", "/other"), row("Mine", "/Mine"), row("Third", "/3")];
+        assert_eq!(
+            merge_rows(own.clone(), followed.clone(), 10),
+            [row("Mine", "/mine"), row("Other", "/other"), row("Third", "/3")]
+        );
+        assert_eq!(merge_rows(own, followed, 2).len(), 2);
     }
 }

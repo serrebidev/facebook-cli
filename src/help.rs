@@ -15,7 +15,7 @@ READ
   friends [who] [-n 30]              name, ref, mutual friends
   groups [-n 100] [--urls]           groups you have joined: name, ref, privacy and size
   events [-n 50] [--urls]            events from your events page: name, ref, date and place info
-  pages [-n 100] [--urls]            pages from your pages page: name, ref, category and follower info
+  pages [-n 100] [--urls]            Pages you manage, then Pages you follow: name, ref, category and follower info
   places [-n 50] [--urls]            places from the places page: name, ref, category and location info
   members <group> [-n 200] [--urls]  people in a group: name, ref, role or join info
   search <q> [--type top|posts|people|friends|photos|videos|pages|places|groups|events|marketplace] [-n 10]   top = All (default); friends = people narrowed by the Friends chip; marketplace rows are title, ref, price and place
@@ -39,6 +39,7 @@ ACT
   react <post> [like|love|care|haha|wow|sad|angry|none]
   delete <post>                      your own posts only
   friend-add <who>                   send a friend request (reports existing friends / pending requests)
+  unfriend <ref|url|@handle|id> [--dry]   remove a friend (reports not friends); --dry only checks that it is possible
   group-join <group>                 join a group (reports joined / requested; membership questions come back as questions<TAB>n then q<TAB>text lines)
   group-apply <group> <answer>...    join a group by answering its membership questions in order (a choice question takes the option text)
   group-leave <group>                leave a group (reports not-a-member; a pending request is left alone)

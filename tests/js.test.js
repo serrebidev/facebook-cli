@@ -2363,3 +2363,125 @@ console.log('js removed-newest ok');
   global.window = savedWindow; global.document = savedDocument; global.location = savedLocation;
   console.log('js attachment link ok');
 })();
+
+// Comments, unfriending and unfollowing a Page against the layouts read live on 2026-12-30.
+(async () => {
+  const vm = require('vm');
+  let now = 0, dialogsUp = [], menusUp = [], active = null, main = null, root = null;
+  const el = (text, extra = {}) => ({
+    innerText: text, isConnected: true, off: false, getAttribute: () => null, closest: () => null,
+    querySelector: () => null, querySelectorAll: () => [], scrollIntoView() {}, focus() { active = this; }, dispatchEvent() { menusUp = []; }, ...extra,
+  });
+  const G = {
+    clean: s => (s || '').split('\n').map(l => l.trim()).filter(Boolean).join('\n'), vtext: () => [], visible: e => e.isConnected, enabled: e => !e.off,
+    postText: e => e.innerText, postCards: () => [], sleep: async ms => { now += ms; },
+    waitFor: async (f, ms = 10000, step = 60) => { for (const end = now + ms; now <= end; now += step) { const v = await f(); if (v) return v; } return null; },
+    press: e => { assert(e.isConnected && !e.off, 'pressed a dead control: ' + e.innerText); e.onpress?.(); },
+  };
+  const ctx = vm.createContext({ window: { __fb: G }, Node: { DOCUMENT_POSITION_PRECEDING: 2 }, KeyboardEvent: class {}, Date: { now: () => now },
+    document: { body: { dispatchEvent() { menusUp = []; } }, get activeElement() { return active; },
+      querySelector: () => main, querySelectorAll: s => (s === '[role=dialog]' ? dialogsUp : s === '[role=menu]' ? menusUp : []) } });
+  vm.runInContext(fs.readFileSync(path.join(__dirname, '../js/act.js'), 'utf8'), ctx);
+
+  // ---- the comment box: Facebook draws it seconds after the post
+  let boxes = () => [], comments = [];
+  root = el('', { querySelector: () => ({}), querySelectorAll: s => (s.includes('textbox') ? boxes() : comments) });
+  dialogsUp = [root];
+  const box = el(''), start = now;
+  boxes = () => (now - start >= 4000 ? [box] : []);
+  assert.strictEqual(await G.commentFocus(), true, 'wait for a comment box that is drawn late');
+  assert.strictEqual(active, box);
+  const inReply = el('', { closest: s => (s.includes('article') ? {} : null) });
+  const replyBox = el('', { getAttribute: a => (a === 'aria-label' ? 'Reply as Me' : null) });
+  boxes = () => [box, inReply, replyBox];
+  active = null;
+  assert.strictEqual(await G.commentFocus(), true);
+  assert.strictEqual(active, box, 'a reply box is never the comment box');
+  boxes = () => [replyBox];
+  assert.match(await G.commentFocus(), /no comment box.*nothing was commented/);
+  boxes = () => [box];
+  box.innerText = 'half a thought';
+  assert.match(await G.commentFocus(), /already holds text; nothing was commented/);
+
+  // Right before Enter: an empty or replaced box must stop it.
+  box.innerText = ''; active = box;
+  assert.match(G.commentMark(), /nothing was commented/);
+  box.innerText = 'ok 👍'; active = el('');
+  assert.match(G.commentMark(), /nothing was commented/);
+  const said = (text, extra = {}) => el('Me\n' + text, { querySelectorAll: () => [el(text)], ...extra });
+  const old = said('ok 👍');
+  comments = [old]; active = box;
+  assert.strictEqual(G.commentMark(), true);
+  assert.strictEqual(G.commentSent(), false, 'the box still holds our text');
+  box.innerText = '';
+  assert.strictEqual(G.commentSent(), false, 'an older comment with the same words is not ours');
+  comments = [old, said('this looks ok')];
+  assert.strictEqual(G.commentSent(), false, "somebody else's longer comment is not ours");
+  comments = [old, said('ok 👍', { querySelector: s => (s.includes('comment_id=client') ? {} : null) })];
+  assert.strictEqual(G.commentSent(), false, 'still being posted');
+  comments = [old, said('ok 👍')];
+  assert.strictEqual(G.commentSent(), true, 'an emoji does not hide our comment');
+  const long = 'A long comment that Facebook cuts short behind See more, with https://www.example.com/page in it.';
+  box.innerText = long; comments = [];
+  assert.strictEqual(G.commentMark(), true);
+  box.innerText = '';
+  comments = [said(long.slice(0, 60) + '… See more')];
+  assert.strictEqual(G.commentSent(), true, 'a comment cut behind See more');
+  box.innerText = '👍'; comments = [];
+  assert.strictEqual(G.commentMark(), true);
+  box.innerText = '';
+  comments = [said('❤')];
+  assert.strictEqual(G.commentSent(), false, 'another emoji is not ours');
+  comments = [said('👍')];
+  assert.strictEqual(G.commentSent(), true, 'a comment of only an emoji');
+
+  // ---- a profile header with one button; menus and dialogs as Facebook opens them
+  dialogsUp = [];
+  let header = [];
+  const tabs = { compareDocumentPosition: () => 2, contains: () => false, parentElement: null };
+  main = { querySelector: s => (s === '[role=tablist]' ? tabs : null), querySelectorAll: s => (s === '[role=button]' ? header : []) };
+  const menu = items => el('', { querySelectorAll: () => items });
+
+  // Unfriend: Friends button, a menu that loads slowly, then Facebook's own confirmation.
+  let unfriended = 0, asked = 0;
+  const confirmDialog = () => {
+    asked++; menusUp = [];
+    const d = el('', { querySelectorAll: () => [cancel, yes] });
+    const cancel = el('Cancel', { onpress: () => { throw Error('pressed Cancel'); } });
+    const yes = el('Confirm', { onpress: () => { unfriended++; dialogsUp = []; header = [el('Add friend')]; } });
+    dialogsUp = [d];
+  };
+  const friends = el('Friends', { onpress: () => {
+    const at = now;
+    menusUp = [el('', { querySelectorAll: () => (now - at >= 2500 ? [el('Unfollow'), el('Unfriend', { onpress: confirmDialog })] : []) })];
+  } });
+  header = [friends];
+  assert.strictEqual(await G.unfriendPrepare(), 'ready');
+  assert.strictEqual(asked + unfriended, 0, 'preparing removes nobody');
+  assert.strictEqual(await G.unfriend(), true);
+  assert.deepStrictEqual([asked, unfriended], [1, 1]);
+  assert.strictEqual(await G.unfriendPrepare(), 'can-add', 'not a friend: nothing to do');
+  header = [el('Friends', { onpress: () => { menusUp = [menu([el('Unfollow')])]; } })];
+  assert.strictEqual(await G.unfriendPrepare(), 'no-item');
+  // No confirmation dialog, still friends: never reported as done.
+  header = [el('Friends', { onpress: () => { menusUp = [menu([el('Unfriend')])]; } })];
+  assert.strictEqual(await G.unfriendPrepare(), 'ready');
+  assert.notStrictEqual(await G.unfriend(), true);
+
+  // Unfollow a Page: "Following" opens a settings dialog, with Unfollow as a choice and an
+  // Update button that is unavailable until the choice changes.
+  menusUp = []; dialogsUp = [];
+  let updated = 0, picked = 0;
+  header = [el('Following', { onpress: () => {
+    const update = el('Update', { off: true, onpress: () => { updated++; dialogsUp = []; header = [el('Follow')]; } });
+    const radio = { click: () => { picked++; update.off = false; } };
+    const labels = [el('Default\nUsual order'), el('Unfollow\nNo posts', { querySelector: () => radio })];
+    dialogsUp = [el('', { querySelectorAll: s => (s === 'label' ? labels : [el('Close'), el('Cancel'), update]) })];
+  } })];
+  assert.strictEqual(await G.followPrepare(false), 'ready');
+  assert.deepStrictEqual([picked, updated], [1, 0], 'nothing is saved before the press');
+  assert.strictEqual(G.followPress(), 'pressed');
+  assert.strictEqual(updated, 1);
+  assert.strictEqual(await G.followConfirm(false), 'can-follow');
+  console.log('js comment box, unfriend and Page unfollow ok');
+})().catch(e => { console.error(e); process.exit(1); });
