@@ -34,18 +34,20 @@
   const base=new Set([...document.querySelectorAll(LAYER)].filter(visible));
   const top=()=>[...document.querySelectorAll(LAYER)].filter(l=>visible(l)&&!base.has(l)).pop();
   const sig=()=>{const l=top();return [l,l?optionsOf(l).map(o=>o.label+(o.on?'*':'')).join('|'):'']};
+  /* Facebook opens an empty "Loading..." dialog first and swaps in the menu about 3 s later */
+  const blank=l=>!!l&&!optionsOf(l).length&&!lines(l).length;
   /* wait for the press to show something, then for it to hold still (items arrive in steps) */
   const settle=async([l0,s0])=>{
    const t0=Date.now();let [l,s]=sig();
    while(Date.now()-t0<5000&&l===l0&&s===s0){await sleep(150);[l,s]=sig()}
-   for(let still=0;still<4&&Date.now()-t0<9000;){await sleep(200);const [l2,s2]=sig();if(l2===l&&s2===s)still++;else{still=0;l=l2;s=s2}}
+   for(let still=0;still<4&&Date.now()-t0<(blank(l)?20000:9000);){await sleep(200);const [l2,s2]=sig();if(l2===l&&s2===s)still+=blank(l)?0:1;else{still=0;l=l2;s=s2}}
   };
   const button=actionsOf(root);
   if(!button)return {err:'this post has no actions menu'};
   if(me.stopped)return STOPPED;
   let before=sig();press(button,{valid});await settle(before);
   /* nothing opened: an ignored click must not read as "done" further down */
-  if(!top())return {err:'Facebook did not open the post menu; nothing was pressed'};
+  if(!top()||blank(top()))return {err:'Facebook did not open the post menu; nothing was pressed'};
   for(const want of path){
    if(me.stopped)return STOPPED;
    const l=top();

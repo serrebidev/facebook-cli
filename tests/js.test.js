@@ -2487,3 +2487,37 @@ console.log('js removed-newest ok');
   assert.strictEqual(await G.followConfirm(false), 'can-follow');
   console.log('js comment box, unfriend and Page unfollow ok');
 })().catch(e => { console.error(e); process.exit(1); });
+
+// post-menu: Facebook first opens an empty "Loading..." dialog, and the real menu replaces it
+// about 3 seconds later (live 2026-12-30)
+(async () => {
+  const vm = require('vm');
+  const run = async loads => {
+    let opened = 0;
+    const el = (attrs, text = '', kids = () => []) => ({
+      isConnected: true, innerText: text, getAttribute: k => attrs[k] ?? null, closest: () => null, contains: () => false,
+      querySelector: () => null, querySelectorAll: kids });
+    const button = el({ 'aria-label': 'Actions for this post by Ada' });
+    const card = el({ role: 'dialog' }, 'Ada', sel => (sel.includes('aria-haspopup=menu') ? [button] : []));
+    const loading = el({ role: 'dialog', 'aria-label': 'Loading...' });
+    const save = el({ role: 'menuitem' }, 'Save post\nAdd this to your saved items');
+    const menu = el({ role: 'menu', 'aria-label': 'Actions for this post' }, save.innerText, sel => (sel.includes('menuitem') ? [save] : []));
+    let now = 0;
+    const layers = () => (!opened ? [card] : [card, loads && now - opened > 3000 ? menu : loading]);
+    const document = { documentElement: { scrollHeight: 0 }, querySelector: () => null,
+      querySelectorAll: sel => (sel.includes('[role=dialog]') ? layers() : []) };
+    const window = { scrollY: 0 };
+    const ctx = vm.createContext({ window, document, location: { href: 'https://www.facebook.com/a/posts/1', pathname: '/a/posts/1' }, URL,
+      Date: { now: () => now }, setTimeout, innerHeight: 800, Node: { DOCUMENT_POSITION_FOLLOWING: 4 } });
+    vm.runInContext(src, ctx);
+    Object.assign(window.__fb, { visible: () => true, postCards: () => [], sleep: async ms => { now += ms; },
+      press: () => { opened = now || (now = 1); } });
+    vm.runInContext(fs.readFileSync(path.join(__dirname, '../js/feed.js'), 'utf8'), ctx);
+    return JSON.parse(JSON.stringify(await window.__fbFeed.postMenu([])));
+  };
+  const read = await run(true);
+  assert.strictEqual(read.title, 'Actions for this post', JSON.stringify(read));
+  assert.deepStrictEqual(read.options, [['Save post', 'Add this to your saved items', false]]);
+  assert.match((await run(false)).err || '', /did not open the post menu/, 'a menu that never loads is an error, not an empty menu');
+  console.log('js post menu loading ok');
+})().catch(e => { console.error(e); process.exit(1); });
