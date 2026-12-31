@@ -72,6 +72,7 @@ if(location.pathname.includes('/messages')){
  else if(type==='places'){feed.append(card('/fixture-cafe','Fixture Cafe','Coffee shop · Vancouver'))}
  else if(type==='photos'){const a=document.createElement('div');a.role='article';const l=document.createElement('a');l.href='/photo.php?fbid=321';const img=document.createElement('img');img.alt='Photo of a chair';l.append(img);a.append(l);feed.append(a)}
  else if(type==='videos'){feed.append(card('/watch/?v=654','Chair assembly video','1K views · 2 days ago'))}
+ else if(type==='posts'){feed.append(postNode({id:'100',text:'Existing profile post',aud:'me'}))}
  else{feed.append(card('/fixture/posts/100','Fixture User','2h · Public'),card('/friend-person','Friend Person','Friend · Lives in Vancouver','Message'),card('/groups/111','Fixture Group','Public group · 500 members'))}
  main.append(feed);
 }else if(/^\/groups\/\w+\/members\/?$/.test(location.pathname)){

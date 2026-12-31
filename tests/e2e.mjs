@@ -641,6 +641,7 @@ try{
   }finally{client.kill('SIGKILL');await closed;await fb('page','cancel','close')}
  });
  await check('cancelled post never publishes after delayed capture setup',async()=>{
+  const pages=async()=>(await call('Target.getTargets')).targetInfos.filter(t=>t.type==='page').length,before=await pages();
   const original=env,relay=await proxy(env.FB_CDP);env={...env,FB_STATE:path.join(temp,'cancel-post-state'),FB_CDP:relay.url};
   const gate=relay.hold('Network.enable'),disabled=relay.after('Network.disable');let client,closed;
   const bounded=async promise=>{let timer;try{return await Promise.race([promise,new Promise((_,reject)=>{timer=setTimeout(()=>reject(Error('capture setup signal timed out')),10000)})])}finally{clearTimeout(timer)}};
@@ -648,7 +649,9 @@ try{
    client=spawn(binary,['post','cancelled fixture post','--to','me'],{env,stdio:'ignore'});closed=new Promise(resolve=>client.once('close',resolve));
    await bounded(gate.held);client.kill('SIGKILL');await closed;await new Promise(resolve=>setTimeout(resolve,100));gate.release();await bounded(disabled);
    assert.equal(await evaluate('JSON.stringify(JSON.parse(localStorage.posts||"[]").filter(x=>x.text==="cancelled fixture post").length)'),0);
-  }finally{if(client){client.kill('SIGKILL');await closed}gate.release();try{await fb('stop')}finally{await relay.close();env=original}}
+  }finally{if(client){client.kill('SIGKILL');await closed}gate.release();try{await fb('stop');
+   // `stop` answers before the backend has closed its pages; without the relay it no longer can
+   for(let i=0;i<50&&await pages()>before;i++)await new Promise(r=>setTimeout(r,100));assert.equal(await pages(),before,'the stopped backend closed its pages')}finally{await relay.close();env=original}}
  });
  await check('named page fallback, stale refs, isolation and cleanup',async()=>{
   const snap=await fb('page','a','open','https://www.facebook.com/fixture');assert.match(snap,/e[a-z0-9]+\t.*What is on your mind/);const ref=snap.split('\n').find(l=>/^e/.test(l)&&l.includes('What is on your mind')).split('\t')[0];
@@ -774,7 +777,7 @@ try{
  });
  await check('search lists posts, which Facebook shows as feed cards',async()=>{
   const row=(await fb('search','anything','--type','posts','-n','1')).split('\t');
-  assert.equal(row.length,5);assert.equal(row[0],'Fixture User');assert.match(row[1],/^p\w+$/);
+  assert.equal(row.length,5);assert.equal(row[0],'Fixture User');assert.match(row[1],/^u\w+$/);
   assert.match(row[2],/Existing profile post/);assert.equal(row[3],'post');assert.match(row[4],/^https:\/\/www\.facebook\.com\/fixture\/posts\//);
  });
  await check('search leaves adverts out of its results',async()=>{
