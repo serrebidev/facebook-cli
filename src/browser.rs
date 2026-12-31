@@ -29,6 +29,8 @@ pub struct Tab {
     gen_at: u64,
     /// what the tab last showed (e.g. "messages"); lets ops reuse a warm page
     pub kind: String,
+    /// this page uses Messenger, so the parked pages stay awake (see `Parked`)
+    messenger: std::sync::atomic::AtomicBool,
     /// a page with live work (a Messenger restore still verifying): no other command may take
     /// it and navigate it away before this time
     live_until: Option<std::time::Instant>,
@@ -45,7 +47,10 @@ impl Drop for Tab {
             && let Some(b) = self.home.upgrade()
         {
             let target = std::mem::take(&mut self.target);
+            let session = std::mem::take(&mut self.session);
+            let messenger = self.messenger.load(std::sync::atomic::Ordering::SeqCst);
             tokio::spawn(async move {
+                b.forget(&session, messenger).await;
                 b.owned.lock().await.remove(&target);
                 let _ = b
                     .cdp
@@ -71,6 +76,19 @@ pub struct Browser {
     pub visible: std::sync::atomic::AtomicBool,
     idle: Mutex<Vec<Tab>>,
     owned: Mutex<HashSet<String>>,
+    parked: Mutex<Parked>,
+}
+
+/// Messenger's worker is shared by every Facebook page of the browser. While another page that
+/// takes part in it is frozen it can wait for that page forever, and the inbox stays an empty
+/// shell: "no chat list" until a restart (live 2026-12-30). So parked pages sleep only while no
+/// page uses Messenger.
+#[derive(Default)]
+struct Parked {
+    /// sessions of the pages that should sleep
+    sessions: HashSet<String>,
+    /// how many pages use Messenger now
+    messenger: usize,
 }
 
 const MAX_IDLE: usize = 6;
@@ -148,6 +166,7 @@ impl Browser {
             visible: Default::default(),
             idle: Mutex::new(Vec::new()),
             owned: Mutex::new(HashSet::new()),
+            parked: Mutex::default(),
         })
     }
 
@@ -199,6 +218,10 @@ impl Browser {
             let current = t.gen_at == self.generation.load(std::sync::atomic::Ordering::SeqCst);
             if alive && current {
                 t.permit = Some(permit);
+                // a warm inbox is used as it is, without `goto`
+                if t.kind.starts_with("messages") {
+                    self.use_messenger(&t, true).await;
+                }
                 return Ok(t);
             }
             // dead page (renderer crash): close its target so it is not orphaned
@@ -249,6 +272,7 @@ impl Browser {
             armed: true,
             gen_at: self.generation.load(std::sync::atomic::Ordering::SeqCst),
             kind: String::new(),
+            messenger: Default::default(),
             live_until: None,
             permit: None,
         };
@@ -348,8 +372,10 @@ impl Browser {
             // acquire_kind unfreezes before use; a frozen tab that Chrome
             // discards meanwhile is caught by the probe there.
             drop(idle);
+            // A live Messenger page still needs the others awake.
             if freeze {
                 self.set_lifecycle(&t, true).await;
+                self.use_messenger(&t, false).await;
             }
             let mut idle = self.idle.lock().await;
             if idle.len() < MAX_IDLE {
@@ -367,6 +393,8 @@ impl Browser {
     pub async fn close(&self, mut t: Tab) {
         t.armed = false;
         t.permit = None;
+        self.forget(&t.session, t.messenger.load(std::sync::atomic::Ordering::SeqCst))
+            .await;
         self.owned.lock().await.remove(&t.target);
         let _ = self
             .cdp
@@ -385,6 +413,7 @@ impl Browser {
     }
 
     pub async fn goto(&self, t: &Tab, url: &str) -> Res<()> {
+        self.use_messenger(t, is_messenger(url)).await;
         let mut rx = self.cdp.subscribe();
         let r = self
             .cdp
@@ -468,8 +497,53 @@ impl Browser {
         if t.hidden {
             return;
         }
+        let mut parked = self.parked.lock().await;
+        if frozen {
+            parked.sessions.insert(t.session.clone());
+            if parked.messenger > 0 {
+                return;
+            }
+        } else {
+            parked.sessions.remove(&t.session);
+        }
+        self.lifecycle(&t.session, frozen).await;
+    }
+
+    async fn lifecycle(&self, session: &str, frozen: bool) {
         for (method, params) in lifecycle_calls(frozen) {
-            let _ = self.cdp.call(Some(&t.session), method, params).await;
+            // a crashed page may never answer, and must not hold up the others
+            let _ = tokio::time::timeout(
+                Duration::from_secs(2),
+                self.cdp.call(Some(session), method, params),
+            )
+            .await;
+        }
+    }
+
+    /// Note whether `t` uses Messenger: the first page that does wakes the parked pages, and
+    /// they go back to sleep after the last one.
+    async fn use_messenger(&self, t: &Tab, on: bool) {
+        if t.messenger.swap(on, std::sync::atomic::Ordering::SeqCst) != on {
+            let mut parked = self.parked.lock().await;
+            self.count_messenger(&mut parked, on).await;
+        }
+    }
+
+    async fn count_messenger(&self, parked: &mut Parked, on: bool) {
+        parked.messenger = if on { parked.messenger + 1 } else { parked.messenger.saturating_sub(1) };
+        if parked.messenger == usize::from(on) {
+            for session in &parked.sessions {
+                self.lifecycle(session, !on).await;
+            }
+        }
+    }
+
+    /// A page is closing: it neither sleeps nor uses Messenger any more.
+    async fn forget(&self, session: &str, messenger: bool) {
+        let mut parked = self.parked.lock().await;
+        parked.sessions.remove(session);
+        if messenger {
+            self.count_messenger(&mut parked, false).await;
         }
     }
 
@@ -537,6 +611,22 @@ impl Browser {
         self.mouse(t, "mousePressed", x, y, "left", 1).await?;
         self.mouse(t, "mouseReleased", x, y, "left", 1).await
     }
+}
+
+/// Any of Messenger's pages: the inbox or one conversation.
+fn is_messenger(url: &str) -> bool {
+    url.split("facebook.com/")
+        .nth(1)
+        .is_some_and(|path| path.split(['/', '?', '#']).next() == Some("messages"))
+}
+
+#[test]
+fn messenger_pages_are_told_from_other_pages() {
+    assert!(is_messenger("https://www.facebook.com/messages/t/"));
+    assert!(is_messenger("https://www.facebook.com/messages/e2ee/t/9/"));
+    assert!(is_messenger("https://www.facebook.com/messages"));
+    assert!(!is_messenger("https://www.facebook.com/a/posts/1?next=/messages/"));
+    assert!(!is_messenger("about:blank"));
 }
 
 fn lifecycle_calls(frozen: bool) -> [(&'static str, Value); 2] {

@@ -772,6 +772,17 @@ try{
    assert.ok(!feed.includes('Accounts with a verified badge'),'tooltip sentence gone');
   }finally{await evaluate(saved==='null'?'localStorage.removeItem("posts");JSON.stringify(true)':'localStorage.posts='+saved+';JSON.stringify(true)');}
  });
+ await check('parked pages wake while a page uses Messenger, then sleep again',async()=>{
+  // Messenger waits for every other Facebook page, so a sleeping one left the inbox empty.
+  await evaluate('JSON.stringify(true)');
+  const asleep=async()=>{let n=0;for(const session of [...targetSessions.values()]){
+   const timer=call('Runtime.evaluate',{expression:'new Promise(r=>setTimeout(r,20,location.hostname))',awaitPromise:true,returnByValue:true},session).then(()=>false,()=>false);
+   if(await Promise.race([timer,new Promise(r=>setTimeout(r,1500,true))]))n++}return n};
+  assert.ok(await asleep()>0,'a parked page sleeps');
+  await fb('page','inbox','open','https://www.facebook.com/messages/t/');
+  try{assert.equal(await asleep(),0,'every page is awake while Messenger is open')}finally{await fb('page','inbox','close')}
+  assert.ok(await asleep()>0,'parked pages sleep again');
+ });
  await check('timeout drops uncertain page and close frees its name',async()=>{
   const original=env;env={...env,FB_STATE:path.join(temp,'timeout-state'),FB_TIMEOUT:'1'};
   try{await fb('page','slow','open','https://www.facebook.com/fixture');await assert.rejects(()=>fb('page','slow','eval','new Promise(()=>{})'));await assert.rejects(()=>fb('page','slow','snapshot'));assert.equal(await fb('page','slow','close'),'closed');await fb('stop')}finally{env=original}
