@@ -800,9 +800,11 @@ try{
  });
  await check('a sleeping page this backend does not know wakes for Messenger and stays open',async()=>{
   // left by an earlier backend in the user's own browser, where it is never closed
-  const {targetId}=await call('Target.createTarget',{url:'https://www.facebook.com/fixture'});
+  const {targetId}=await call('Target.createTarget',{url:'about:blank'});
   try{
    let session;for(let i=0;i<50&&!(session=targetSessions.get(targetId));i++)await new Promise(r=>setTimeout(r,100));
+   // only now are its requests answered by the fixture, not by the real site
+   await call('Page.navigate',{url:'https://www.facebook.com/fixture'},session);
    const awake=()=>Promise.race([call('Runtime.evaluate',{expression:'new Promise(r=>setTimeout(r,20,location.hostname))',awaitPromise:true,returnByValue:true},session).then(r=>r.result.value,()=>null),new Promise(r=>setTimeout(r,1500,null))]);
    for(let i=0;i<50&&await awake()!=='www.facebook.com';i++)await new Promise(r=>setTimeout(r,100));
    await call('Emulation.setFocusEmulationEnabled',{enabled:false},session);await call('Page.setWebLifecycleState',{state:'frozen'},session);
