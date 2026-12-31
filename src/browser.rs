@@ -352,7 +352,7 @@ impl Browser {
     }
 
     async fn release_as_frozen(&self, mut t: Tab, kind: &str, freeze: bool) {
-        t.armed = false;
+        // armed until it is pooled: a command cancelled in here must not leak the page or its count
         t.permit = None;
         // the account changed while this tab was in use: its page belongs to the previous login
         if t.gen_at != self.generation.load(std::sync::atomic::Ordering::SeqCst) {
@@ -376,6 +376,7 @@ impl Browser {
             }
             let mut idle = self.idle.lock().await;
             if idle.len() < MAX_IDLE {
+                t.armed = false;
                 idle.push(t);
                 return;
             }
@@ -388,15 +389,17 @@ impl Browser {
     }
 
     pub async fn close(&self, mut t: Tab) {
-        t.armed = false;
+        // cancelled in here, `Drop` does what is left
+        t.armed = true;
         t.permit = None;
-        self.forget(&t.session, t.messenger.load(std::sync::atomic::Ordering::SeqCst))
-            .await;
+        self.parked.lock().await.sessions.remove(&t.session);
+        self.use_messenger(&t, false).await;
         self.owned.lock().await.remove(&t.target);
         let _ = self
             .cdp
             .call(None, "Target.closeTarget", json!({"targetId":t.target}))
             .await;
+        t.armed = false;
     }
 
     pub async fn close_all(&self) {
@@ -517,18 +520,23 @@ impl Browser {
         }
     }
 
-    /// Note whether `t` uses Messenger: the first page that does wakes the parked pages, and
+    /// Note whether `t` uses Messenger: a page that starts to wakes the parked pages, and
     /// they go back to sleep after the last one.
     async fn use_messenger(&self, t: &Tab, on: bool) {
+        if t.messenger.load(std::sync::atomic::Ordering::SeqCst) == on {
+            return;
+        }
+        // flag and count change together, under the lock: a command can be cancelled while it waits
+        let mut parked = self.parked.lock().await;
         if t.messenger.swap(on, std::sync::atomic::Ordering::SeqCst) != on {
-            let mut parked = self.parked.lock().await;
             self.count_messenger(&mut parked, on).await;
         }
     }
 
     async fn count_messenger(&self, parked: &mut Parked, on: bool) {
         parked.messenger = if on { parked.messenger + 1 } else { parked.messenger.saturating_sub(1) };
-        if parked.messenger == usize::from(on) {
+        // every new Messenger page wakes them again: the one before may have been cancelled halfway
+        if on || parked.messenger == 0 {
             if on {
                 self.wake_strangers().await;
             }
@@ -542,9 +550,12 @@ impl Browser {
     /// tab Chrome put to sleep. In the user's own browser they cannot be told apart, so none is
     /// closed.
     async fn wake_strangers(&self) {
-        let Ok(r) = self.cdp.call(None, "Target.getTargets", json!({})).await else {
-            return;
-        };
+        let targets = tokio::time::timeout(
+            Duration::from_secs(2),
+            self.cdp.call(None, "Target.getTargets", json!({})),
+        )
+        .await;
+        let Ok(Ok(r)) = targets else { return };
         let owned = self.owned.lock().await.clone();
         for t in r["targetInfos"].as_array().into_iter().flatten() {
             let id = t["targetId"].as_str().unwrap_or("");
@@ -660,6 +671,54 @@ fn is_messenger(url: &str) -> bool {
     url.split("facebook.com/")
         .nth(1)
         .is_some_and(|path| path.split(['/', '?', '#']).next() == Some("messages"))
+}
+
+#[tokio::test]
+async fn a_cancelled_command_leaves_the_messenger_count_right() {
+    use futures_util::{SinkExt, StreamExt};
+    use tokio_tungstenite::tungstenite::Message;
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    // a Chrome that answers every command with nothing
+    tokio::spawn(async move {
+        let (stream, _) = listener.accept().await.unwrap();
+        let mut ws = tokio_tungstenite::accept_async(stream).await.unwrap();
+        while let Some(Ok(Message::Text(text))) = ws.next().await {
+            let v: Value = serde_json::from_str(text.as_str()).unwrap();
+            let reply = json!({"id": v["id"], "result": {}}).to_string();
+            let _ = ws.send(Message::text(reply)).await;
+        }
+    });
+    let tcp = tokio::net::TcpStream::connect(addr).await.unwrap();
+    let b = Browser::new(Cdp::connect(tcp, &format!("ws://{addr}/")).await.unwrap());
+    let tab = |name: &str| Tab {
+        target: name.into(),
+        hidden: false,
+        session: name.into(),
+        home: Arc::downgrade(&b),
+        armed: true,
+        gen_at: 0,
+        kind: String::new(),
+        messenger: Default::default(),
+        live_until: None,
+        permit: None,
+    };
+    let short = Duration::from_millis(50);
+    let (first, second) = (tab("first"), tab("second"));
+    b.use_messenger(&first, true).await;
+
+    let busy = b.parked.lock().await;
+    assert!(tokio::time::timeout(short, b.use_messenger(&second, true)).await.is_err());
+    drop(busy);
+    drop(second);
+    tokio::time::sleep(short * 4).await;
+    assert_eq!(b.parked.lock().await.messenger, 1, "a use never counted is not subtracted");
+
+    let busy = b.parked.lock().await;
+    assert!(tokio::time::timeout(short, b.close(first)).await.is_err());
+    drop(busy);
+    tokio::time::sleep(short * 4).await;
+    assert_eq!(b.parked.lock().await.messenger, 0, "a cancelled close still ends the use");
 }
 
 #[test]
