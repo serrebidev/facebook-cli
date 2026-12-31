@@ -82,7 +82,7 @@ pub struct Browser {
 /// Messenger's worker is shared by every Facebook page of the browser. While another page that
 /// takes part in it is frozen it can wait for that page forever, and the inbox stays an empty
 /// shell: "no chat list" until a restart (live 2026-12-30). So parked pages sleep only while no
-/// page uses Messenger.
+/// page uses Messenger, and pages that something else put to sleep are woken for it too.
 #[derive(Default)]
 struct Parked {
     /// sessions of the pages that should sleep
@@ -111,10 +111,7 @@ impl Browser {
         {
             // a previous connection (daemon crash, dead relay) may have left tabs behind: they are all ours
             for t in r["targetInfos"].as_array().into_iter().flatten() {
-                let url = t["url"].as_str().unwrap_or("");
-                if t["type"] == "page"
-                    && (url.contains("facebook.com") || url.contains("messenger.com"))
-                {
+                if is_facebook_page(t) {
                     let id = t["targetId"].as_str().unwrap_or("");
                     let _ = cdp
                         .call(None, "Target.closeTarget", json!({"targetId": id}))
@@ -532,9 +529,48 @@ impl Browser {
     async fn count_messenger(&self, parked: &mut Parked, on: bool) {
         parked.messenger = if on { parked.messenger + 1 } else { parked.messenger.saturating_sub(1) };
         if parked.messenger == usize::from(on) {
+            if on {
+                self.wake_strangers().await;
+            }
             for session in &parked.sessions {
                 self.lifecycle(session, !on).await;
             }
+        }
+    }
+
+    /// Wake the Facebook pages that are not this backend's: one left by an earlier backend, or a
+    /// tab Chrome put to sleep. In the user's own browser they cannot be told apart, so none is
+    /// closed.
+    async fn wake_strangers(&self) {
+        let Ok(r) = self.cdp.call(None, "Target.getTargets", json!({})).await else {
+            return;
+        };
+        let owned = self.owned.lock().await.clone();
+        for t in r["targetInfos"].as_array().into_iter().flatten() {
+            let id = t["targetId"].as_str().unwrap_or("");
+            if !is_facebook_page(t) || owned.contains(id) {
+                continue;
+            }
+            let attach = json!({"targetId": id, "flatten": true});
+            let attached = tokio::time::timeout(
+                Duration::from_secs(2),
+                self.cdp.call(None, "Target.attachToTarget", attach),
+            )
+            .await;
+            let Ok(Ok(a)) = attached else { continue };
+            let session = a["sessionId"].as_str().unwrap_or("");
+            let _ = tokio::time::timeout(
+                Duration::from_secs(2),
+                self.cdp
+                    .call(Some(session), "Page.setWebLifecycleState", json!({"state": "active"})),
+            )
+            .await;
+            let detach = json!({"sessionId": session});
+            let _ = tokio::time::timeout(
+                Duration::from_secs(2),
+                self.cdp.call(None, "Target.detachFromTarget", detach),
+            )
+            .await;
         }
     }
 
@@ -611,6 +647,12 @@ impl Browser {
         self.mouse(t, "mousePressed", x, y, "left", 1).await?;
         self.mouse(t, "mouseReleased", x, y, "left", 1).await
     }
+}
+
+/// A `Target.getTargets` entry that is a tab showing Facebook or Messenger.
+fn is_facebook_page(t: &Value) -> bool {
+    let url = t["url"].as_str().unwrap_or("");
+    t["type"] == "page" && (url.contains("facebook.com") || url.contains("messenger.com"))
 }
 
 /// Any of Messenger's pages: the inbox or one conversation.
