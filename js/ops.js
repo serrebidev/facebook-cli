@@ -13,7 +13,7 @@
   // sits pinned to its bottom and neither its height nor the row count moved
   // across settled rechecks — the same exhaustion test the chat-list scan
   // uses. Without it every short list paid the full 14-round stall tail.
-  let endH=-1,endSeen=-1,endRounds=0;
+  let endH=-1,endSeen=-1,endRounds=0,endSince=0,nudged=0;
   const metrics=el=>{
    if(el)return {h:el.scrollHeight,pos:el.scrollTop,clientH:el.clientHeight,bottom:el.scrollTop+el.clientHeight>=el.scrollHeight-2};
    const de=document.documentElement;
@@ -34,9 +34,15 @@
    // only trust the bottom when scrolling demonstrably works on this
    // scroller (it moved, or there is nothing to scroll): a wrong scroller
    // must fall back to the stall tail, never truncate the list
-   if(!loading&&m.bottom&&m.h===endH&&map.size===endSeen&&(m.pos>0||m.h<=m.clientH+2)){if(++endRounds>=3)break;}
+   if(!loading&&m.bottom&&m.h===endH&&map.size===endSeen&&(m.pos>0||m.h<=m.clientH+2)){if(!endRounds++)endSince=Date.now();if(endRounds>=3&&Date.now()-endSince>=1500)break;}
    else{endRounds=0;endH=m.h;endSeen=map.size;}
-   if(el)el.scrollTop+=el.clientHeight*0.8;else window.scrollBy(0,innerHeight*0.8);
+   // Resting on the bottom sends no scroll events, and a page that missed the first one
+   // shows its spinner and never loads (notifications stuck at 16 of 40, live 2026-12-30):
+   // step up now and then, so the way down asks again.
+   const up=loading&&m.bottom&&m.pos>0&&Date.now()-Math.max(nudged,t0)>=1500;
+   if(up)nudged=Date.now();
+   const step=up?-0.5:0.8;
+   if(el)el.scrollTop+=el.clientHeight*step;else window.scrollBy(0,innerHeight*step);
    await sleep(220);
   }
   return [...map.values()].slice(0,n);
