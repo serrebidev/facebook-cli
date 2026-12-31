@@ -100,7 +100,8 @@ async fn fetch_chats(b: &std::sync::Arc<Browser>, n: usize) -> Res<(Vec<Chat>, b
 async fn fetch_archived_chats(b: &std::sync::Arc<Browser>, n: usize) -> Res<(Vec<Chat>, bool)> {
     let t = b.acquire_kind("messages").await?;
     let r = async {
-        b.goto(&t, "https://www.facebook.com/messages/").await?;
+        // /messages/ without t/ stays an empty shell (live 2026-12-30)
+        b.goto(&t, "https://www.facebook.com/messages/t/").await?;
         let v = b
             .eval(&t, "window.__fb.openArchived().then(JSON.stringify)")
             .await?;
