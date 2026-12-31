@@ -152,12 +152,20 @@
   await sleep(600);
   const rows=await gather(n,()=>{
    const out=[];
-   for(const m of document.querySelectorAll('[role=main] a[href*="friends_mutual"]')){
-    const base=stripQ(m.href.replace(/\/friends_mutual.*/,''));
-    const link=[...document.querySelectorAll('[role=main] a[href]')].find(a=>a!==m&&clean(a.innerText)&&stripQ(a.href)===base);
-    if(!link)continue;
-    out.push({k:base,v:[clean(link.innerText),{r:'u',v:base},clean(m.innerText)]});
+   // A friend's card links the profile twice, by picture and by name. The mutual friends link
+   // is missing from a friend you share nobody with (22 of 127, live 2026-12-30).
+   const owner=profilePath(location.pathname.replace(/\/friends.*/,'')+location.search);
+   const cards=new Map();
+   for(const a of document.querySelectorAll('[role=main] a[href]')){
+    const mutual=/friends_mutual/.test(a.href);
+    const base=mutual?stripQ(a.href.replace(/\/friends_mutual.*/,'')):profilePath(a.href);
+    if(!base||base===owner)continue;
+    const card=cards.get(base)||{};cards.set(base,card);
+    if(mutual)card.mutual=clean(a.innerText);
+    else if(clean(a.innerText))card.name=card.name||clean(a.innerText);
+    else if(a.querySelector('img,image'))card.picture=true;
    }
+   for(const [base,c] of cards)if(c.name&&(c.picture||c.mutual!==undefined))out.push({k:base,v:[c.name,{r:'u',v:base},c.mutual||'']});
    return out;
   });
   return {rows:rows.map(r=>r.v)};

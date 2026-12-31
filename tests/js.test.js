@@ -942,7 +942,8 @@ console.log('js removed-newest ok');
   const mkList = (total, lazyDelay) => {
     let mounted = Math.min(total, 10), pending = null;
     const state = { loading: false };
-    const anchor = (href, text) => ({ href, innerText: text, getAttribute: k => (k === 'href' ? href : null) });
+    const anchor = (href, text) => ({ href, innerText: text, getAttribute: k => (k === 'href' ? href : null), querySelector: () => null });
+    const picture = href => ({ ...anchor(href, ''), querySelector: () => ({}) });
     const docEl = { get scrollHeight() { return mounted * 100; } };
     const doc = {
       documentElement: docEl, body: {},
@@ -954,7 +955,15 @@ console.log('js removed-newest ok');
       querySelectorAll: sel => {
         if (sel.includes('progressbar')) return state.loading ? [LOADER] : [];
         if (sel.includes('friends_mutual')) return Array.from({ length: mounted }, (_, i) => anchor('https://www.facebook.com/friend' + i + '/friends_mutual', '3 mutual friends'));
-        if (sel.includes('a[href]')) return Array.from({ length: mounted }, (_, i) => anchor('https://www.facebook.com/friend' + i, 'Friend ' + i));
+        // each card: picture, name, and mutual friends unless you share nobody (every fifth)
+        if (sel.includes('a[href]')) return [
+          anchor('https://www.facebook.com/me', 'Owner'), picture('https://www.facebook.com/me'),
+          anchor('https://www.facebook.com/not-a-card', 'Some other link'),
+          ...Array.from({ length: mounted }, (_, i) => 'https://www.facebook.com/friend' + i).flatMap((href, i) => [
+            picture(href), anchor(href, 'Friend ' + i),
+            ...(i % 5 ? [anchor(href + '/friends_mutual', '3 mutual friends')] : []),
+          ]),
+        ];
         return [];
       },
     };
@@ -971,8 +980,11 @@ console.log('js removed-newest ok');
   const runFriends = async (total, lazyDelay) => {
     const { doc, win } = mkList(total, lazyDelay);
     global.document = doc; global.window = win; global.innerHeight = 500;
+    const home = global.location;
+    global.location = { pathname: '/me/friends_all', search: '', href: 'https://www.facebook.com/me/friends_all' };
     const t0 = Date.now();
     const r = await F2.friends(400);
+    global.location = home;
     return { rows: r.rows.length, elapsed: Date.now() - t0 };
   };
   const lazy = await runFriends(25, 1200);
