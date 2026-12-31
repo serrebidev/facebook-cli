@@ -772,6 +772,18 @@ try{
    assert.ok(!feed.includes('Accounts with a verified badge'),'tooltip sentence gone');
   }finally{await evaluate(saved==='null'?'localStorage.removeItem("posts");JSON.stringify(true)':'localStorage.posts='+saved+';JSON.stringify(true)');}
  });
+ await check('search lists posts, which Facebook shows as feed cards',async()=>{
+  const row=(await fb('search','anything','--type','posts','-n','1')).split('\t');
+  assert.equal(row.length,5);assert.equal(row[0],'Fixture User');assert.match(row[1],/^p\w+$/);
+  assert.match(row[2],/Existing profile post/);assert.equal(row[3],'post');assert.match(row[4],/^https:\/\/www\.facebook\.com\/fixture\/posts\//);
+ });
+ await check('search leaves adverts out of its results',async()=>{
+  await fb('page','ads','open','https://www.facebook.com/fixture');
+  try{
+   const rows=JSON.parse(await fb('page','ads','eval',`(()=>{const feed=document.createElement('div');feed.setAttribute('role','feed');feed.innerHTML='<div role="article"><a href="/some.page">Some Page</a></div><div role="article"><b data-ad-rendering-role="profile_name"><a href="/advertiser">Advertiser</a></b><p data-ad-rendering-role="story_message">Buy this</p><a href="https://example.test/shop">Shop</a></div>';document.querySelector('main,[role=main]').prepend(feed);return JSON.stringify(window.__fb.searchNow())})()`));
+   assert.deepEqual(rows.map(r=>r[0]),['Some Page']);
+  }finally{await fb('page','ads','close')}
+ });
  await check('parked pages wake while a page uses Messenger, then sleep again',async()=>{
   // Messenger waits for every other Facebook page, so a sleeping one left the inbox empty.
   await evaluate('JSON.stringify(true)');

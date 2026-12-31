@@ -96,7 +96,7 @@ impl Args {
     }
 }
 
-fn cell(d: &Daemon, c: &Value) -> String {
+pub fn cell(d: &Daemon, c: &Value) -> String {
     match c {
         Value::String(s) => s.replace(['\t', '\n'], " "),
         Value::Object(o) => {
@@ -302,7 +302,11 @@ pub async fn search(d: &Daemon, args: &[String], out: &Out) -> Res<()> {
         "top" | "posts" | "people" | "photos" | "videos" | "pages" | "places" | "groups"
         | "events" => {
             let url = format!("https://www.facebook.com/search/{ty}/?q={}", enc(&q));
-            run_js(d, &b, out, &url, "search", n).await
+            if matches!(ty, "top" | "posts" | "videos") {
+                crate::feed::search_cards(d, &b, out, &url, n).await
+            } else {
+                run_js(d, &b, out, &url, "search", n).await
+            }
         }
         // friends is the people tab narrowed by its own Friends chip
         "friends" => {

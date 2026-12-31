@@ -47,12 +47,17 @@
   }
   return [...map.values()].slice(0,n);
  };
- F.search=async(n)=>{
-  const feed=await waitFor(()=>document.querySelector('[role=main] [role=feed] [role=article]')&&document.querySelector('[role=main] [role=feed]'),12000);
-  if(!feed){const m=main();return {rows:[],note:m&&/không tìm thấy|no results|aucun résultat/i.test(m.innerText)?'no results':'no results loaded'};}
-  const rows=await gather(n,()=>[...feed.querySelectorAll('[role=article]')].filter(a=>F.visible(a)).map(a=>{
+ // An advert between the results is an article like they are, but has a post's parts and no
+ // link to a Facebook post.
+ const POST_LINK=/\/posts\/|pfbid|\/permalink|\/videos\/|\/reel\/|fbid=/;
+ const isAd=a=>!!a.querySelector('[data-ad-rendering-role=story_message],[data-ad-rendering-role=profile_name]')
+  &&![...a.querySelectorAll('a[href]')].some(x=>POST_LINK.test(x.getAttribute('href')));
+ F.noResults=()=>/không tìm thấy|no results|find any results|aucun résultat/i.test((main()||{}).innerText||'');
+ // the results on the page now, apart from posts and videos: those are feed cards, which
+ // `search_cards` (feed.rs) reads
+ const searchRows=()=>[...document.querySelectorAll('[role=main] [role=feed] [role=article]')].filter(a=>F.visible(a)&&!isAd(a)).map(a=>{
    const links=[...a.querySelectorAll('a[href]')];
-   const l=links.find(x=>/\/posts\/|pfbid|\/permalink|\/videos\/|\/reel\/|fbid=/.test(x.getAttribute('href')))||links[0];
+   const l=links.find(x=>POST_LINK.test(x.getAttribute('href')))||links[0];
    if(!l)return null;
    const all=vtext(a);
    const img=l.querySelector('img');
@@ -80,7 +85,12 @@
    // the row's own web address rides along as a fifth field: clients hold
    // only a ref for most kinds, and a ref cannot be opened in a browser.
    return {k:url,v:[name,target,trunc(info.join(' · '),160),kind,'https://www.facebook.com'+url]};
-  }).filter(Boolean));
+  }).filter(Boolean);
+ F.searchNow=()=>searchRows().map(r=>r.v);
+ F.search=async(n)=>{
+  const ready=await waitFor(()=>document.querySelector('[role=main] [role=feed] [role=article]')||F.noResults(),12000);
+  if(!ready||ready===true)return {rows:[],note:ready?'no results':'no results loaded'};
+  const rows=await gather(n,searchRows);
   return {rows:rows.map(r=>r.v)};
  };
  // people search narrowed by the page's own Friends filter chip; when the

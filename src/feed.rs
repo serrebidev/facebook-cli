@@ -3,7 +3,7 @@ use crate::cdp::Res;
 use crate::daemon::{Daemon, Out};
 use crate::messenger::one_line;
 use crate::ops::Args;
-use serde_json::Value;
+use serde_json::{Value, json};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 use tokio::sync::{Mutex, Notify, oneshot};
@@ -238,6 +238,90 @@ async fn collect_url(d: &Daemon, b: &Arc<Browser>, url: &str, args: &Args, out: 
     let r = collect(d, b, &t, url, args, out, &kind).await;
     b.release_as(t, if r.is_ok() { &kind } else { "" }).await;
     r
+}
+
+/// Search results that hold posts or videos. Facebook shows those as feed cards (2026-12-30),
+/// so the feed's own reader takes them; people, pages, groups and events between them come
+/// from `F.searchNow`. Rows as in `F.search`: name, target, details, kind, web address.
+pub async fn search_cards(
+    d: &Daemon,
+    b: &Arc<Browser>,
+    out: &Out,
+    url: &str,
+    n: usize,
+) -> Res<()> {
+    let t = b.acquire().await?;
+    let r = async {
+        b.goto(&t, url).await?;
+        wait_main(b, &t).await?;
+        let (t0, mut last) = (Instant::now(), Instant::now());
+        let mut seen = std::collections::HashSet::new();
+        let mut settled: Option<(i64, Instant)> = None;
+        while seen.len() < n
+            && last.elapsed() < Duration::from_secs(12)
+            && t0.elapsed() < Duration::from_secs(25)
+        {
+            let found = b.eval(&t, "window.__fb.searchNow()").await?;
+            let mut rows = found.as_array().cloned().unwrap_or_default();
+            let posts = step(b, &t).await?;
+            rows.extend(posts.iter().filter(|p| !p.ad).map(search_row));
+            let before = seen.len();
+            for row in rows {
+                if seen.len() < n && seen.insert(row[4].as_str().unwrap_or("").to_string()) {
+                    let cells: Vec<String> = row
+                        .as_array()
+                        .into_iter()
+                        .flatten()
+                        .map(|c| crate::ops::cell(d, c))
+                        .collect();
+                    out.line(cells.join("\t"));
+                }
+            }
+            if seen.len() > before {
+                last = Instant::now();
+                settled = None;
+            } else {
+                if seen.is_empty() && b.eval(&t, "window.__fb.noResults()").await? == Value::Bool(true)
+                {
+                    break;
+                }
+                let end = b.eval(&t, "window.__fbFeed.atEnd()").await?;
+                let h = end["h"].as_i64().unwrap_or(-1);
+                let resting = end["loading"] != Value::Bool(true) && end["bottom"] == Value::Bool(true);
+                let still = settled.filter(|(at, _)| resting && *at == h);
+                if !seen.is_empty()
+                    && still.is_some_and(|(_, since)| since.elapsed() > Duration::from_millis(2500))
+                {
+                    break;
+                }
+                settled = still.or_else(|| resting.then(|| (h, Instant::now())));
+            }
+            b.eval(&t, "window.__fbFeed.scroll()").await?;
+            tokio::time::sleep(Duration::from_millis(150)).await;
+        }
+        if seen.is_empty() {
+            out.err("no results\n");
+        }
+        Ok(())
+    }
+    .await;
+    b.release(t).await;
+    r
+}
+
+fn search_row(p: &Post) -> Value {
+    let web = format!("https://www.facebook.com{}", p.url);
+    let video = ["/reel/", "/videos/", "/watch"].iter().any(|part| p.url.contains(part));
+    let text = one_line(&p.text);
+    let mut details: String = text.chars().take(160).collect();
+    if details.len() < text.len() {
+        details.push('…');
+    }
+    if video {
+        json!([p.author, web, details, "video", web])
+    } else {
+        json!([p.author, {"r": "u", "v": p.url}, details, "post", web])
+    }
 }
 
 pub async fn posts(d: &Daemon, args: &[String], out: &Out) -> Res<()> {
