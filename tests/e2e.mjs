@@ -773,7 +773,7 @@ try{
    const feed=await fb('feed','--refresh','-n','1');
    assert.ok(feed.includes('Verified'),'badge shortened to Verified');
    assert.ok(!feed.includes('Accounts with a verified badge'),'tooltip sentence gone');
-  }finally{await evaluate(saved==='null'?'localStorage.removeItem("posts");JSON.stringify(true)':'localStorage.posts='+saved+';JSON.stringify(true)');}
+  }finally{await evaluate(saved===null?'localStorage.removeItem("posts");JSON.stringify(true)':'localStorage.posts='+JSON.stringify(saved)+';JSON.stringify(true)');}
  });
  await check('search lists posts, which Facebook shows as feed cards',async()=>{
   const row=(await fb('search','anything','--type','posts','-n','1')).split('\t');
